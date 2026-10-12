@@ -56,6 +56,8 @@ export type ChatClient = {
 export interface ChatSummary {
   _id: string;
   title: string | null;
+  /** The caller-chosen key this chat can also be opened by. */
+  key?: string | null;
   bookmarked?: boolean;
   message_count?: number;
   _created_at?: string;
@@ -137,6 +139,7 @@ export interface ChatConfig {
   client: ChatClient | null;
   /** Opens this saved chat. */
   chatId: string;
+  chatKey: string;
   embed: ChatEmbed;
   mode: ChatMode;
   format: ChatFormat;
@@ -175,6 +178,7 @@ export interface ChatConfig {
   saveAttachments: boolean;
   showFollowups: boolean;
   showSources: boolean;
+  allowViewOptions: boolean;
   showNewChat: boolean;
   showBookmarked: boolean;
   allowSearch: boolean;
@@ -206,6 +210,7 @@ const CONFIG_KEYS: readonly (keyof ChatConfig)[] = [
   "description",
   "eyebrow",
   "prompts",
+  "chatKey",
   "bubbleText",
   "greetingBubble",
   "unreadBadge",
@@ -228,6 +233,7 @@ const CONFIG_KEYS: readonly (keyof ChatConfig)[] = [
   "saveAttachments",
   "showFollowups",
   "showSources",
+  "allowViewOptions",
   "showNewChat",
   "showBookmarked",
   "allowSearch",
@@ -398,6 +404,11 @@ const I = {
   expand: () => icon(svg`<path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"></path>`),
   restore: () => icon(svg`<path d="M13.5 6.5h-4v-4M9.5 6.5l4-4M2.5 9.5h4v4M6.5 9.5l-4 4"></path>`),
   minimize: () => icon(svg`<path d="M4 8h8"></path>`),
+  view: () =>
+    icon(
+      svg`<path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"></path><circle cx="11" cy="4.5" r="1.5"></circle><circle cx="5" cy="11.5" r="1.5"></circle>`
+    ),
+  check: () => icon(svg`<path d="M3.5 8.5l3 3 6-7"></path>`),
   close: () => icon(svg`<path d="M4 4l8 8M12 4l-8 8"></path>`),
   clip: () =>
     icon(
@@ -433,6 +444,26 @@ const I = {
 
 let keySeed = 0;
 const newKey = () => `m${Date.now().toString(36)}${(keySeed++).toString(36)}`;
+
+const VIEW_PREFS_KEY = "singlebase-chat:view";
+
+/** The reader's view choices. Storage can be missing or blocked, so this never throws. */
+function readViewPrefs(): { followups?: boolean; sources?: boolean } {
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(VIEW_PREFS_KEY) ?? "{}");
+    return { followups: saved?.followups === true, sources: saved?.sources === true };
+  } catch {
+    return {};
+  }
+}
+
+function writeViewPrefs(prefs: { followups?: boolean; sources?: boolean }): void {
+  try {
+    globalThis.localStorage?.setItem(VIEW_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Not saved: the choice still holds for this page view.
+  }
+}
 
 function isNotFound(error: unknown): boolean {
   const e = error as { message?: string; code?: string; details?: { status?: number } } | null;
@@ -470,16 +501,50 @@ export function describeSource(source: Record<string, unknown>, n: number) {
   const score = [s.score, s.relevance, s._score, meta.score].find((v) => typeof v === "number") as
     number | undefined;
   const number = typeof s.n === "number" && s.n > 0 ? s.n : n;
+  const title = pick(s.title, s.name, s.filename, meta.title, meta.name) ?? `Source ${number}`;
+  const path = pick(s.path, s.url, s.key, meta.path, meta.url) ?? "";
+  const collection = pick(s.collection, s.namespace, s.dbname, meta.collection) ?? "";
+  // Passages of one document share this. The service puts the document's id
+  // in `id`; without one, fall back to its path, then its title.
+  const document =
+    pick(s.document_id, s.id, s._id, s.attachment_id, s.file_id, meta.document_id) ??
+    (path || title);
   return {
     n: number,
-    title: pick(s.title, s.name, s.filename, meta.title, meta.name) ?? `Source ${number}`,
+    doc: `${typeof s.type === "string" ? s.type : ""}|${collection}|${document}`,
+    title,
     section: pick(s.section, s.heading, meta.section) ?? "",
-    path: pick(s.path, s.url, s.key, meta.path, meta.url) ?? "",
-    collection: pick(s.collection, s.namespace, s.dbname, meta.collection) ?? "",
+    path,
+    collection,
     updated: pick(s.updated, s._modified_at, meta.updated) ?? "",
     text,
     score: score === undefined ? null : Math.max(0, Math.min(1, score))
   };
+}
+
+type DescribedSource = ReturnType<typeof describeSource>;
+
+/** One document and the passages of it that a reply used. */
+export interface SourceGroup {
+  doc: string;
+  /** The first passage: it supplies the title, path and preview. */
+  first: DescribedSource;
+  items: DescribedSource[];
+}
+
+/**
+ * Groups passages by the document they come from, keeping first-seen order.
+ * A file split into passages comes back as several numbered sources; shown one
+ * by one it looks like the same document repeated.
+ */
+export function groupSources(sources: DescribedSource[]): SourceGroup[] {
+  const groups = new Map<string, SourceGroup>();
+  for (const source of sources) {
+    const group = groups.get(source.doc);
+    if (group) group.items.push(source);
+    else groups.set(source.doc, { doc: source.doc, first: source, items: [source] });
+  }
+  return [...groups.values()];
 }
 
 /** The saved entries of a service `attachments` list. */
@@ -623,6 +688,12 @@ export class SinglebaseChat extends LitElement {
   /** Show the follow-up questions under the latest reply. */
   @property({ converter: flagAttr, attribute: "show-followups" }) accessor showFollowups = true;
 
+  /**
+   * Adds a header menu where the reader can hide suggested questions and
+   * sources for a cleaner view. Their choice is remembered in this browser.
+   */
+  @property({ type: Boolean, attribute: "allow-view-options" }) accessor allowViewOptions = false;
+
   /** The search box in the chat list. */
   @property({ converter: flagAttr, attribute: "allow-search" }) accessor allowSearch = true;
 
@@ -660,6 +731,13 @@ export class SinglebaseChat extends LitElement {
   /** Opens this chat on load. */
   @property({ attribute: "chat-id" }) accessor chatIdAttr = "";
 
+  /**
+   * A key of your own for this conversation, unique per signed-in user. The
+   * chat with this key is opened if there is one; otherwise the first message
+   * creates it, so the same key reopens it later. `chat-id` wins if both are set.
+   */
+  @property({ attribute: "chat-key" }) accessor chatKey = "";
+
   // ── brand and content ─────────────────────────────────────
   /** Used in placeholders, exports and labels. Never shown above messages. */
   @property({ attribute: "assistant-name" }) accessor assistantName = "Assistant";
@@ -673,7 +751,9 @@ export class SinglebaseChat extends LitElement {
 
   /**
    * Suggested prompts: `|`-separated in markup, an array in JavaScript.
-   * `"none"` or `[]` shows no suggestions.
+   * `"none"` or `[]` shows no suggestions. `"auto"` asks the service for
+   * starter questions drawn from the chat's context (`retrieval`, `docsets`
+   * and saved attachments); they're stored on the chat and reused on reload.
    */
   @property() accessor prompts: string | (string | ChatPrompt)[] = "";
 
@@ -740,6 +820,11 @@ export class SinglebaseChat extends LitElement {
   @state() private accessor width = 0;
   @state() private accessor panel: { key: string; n: number } | null = null;
   @state() private accessor menuOpen = false;
+  @state() private accessor viewOpen = false;
+
+  /** What the reader chose to hide, when `allow-view-options` lets them. */
+  @state() private accessor viewHidden: { followups?: boolean; sources?: boolean } =
+    readViewPrefs();
   @state() private accessor editingKey = "";
   @state() private accessor editDraft = "";
   @state() private accessor editingTitle = false;
@@ -770,10 +855,24 @@ export class SinglebaseChat extends LitElement {
   private renamed = new Set<string>();
   private observer: ResizeObserver | null = null;
   private observed: Element | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | undefined;
+  private shownPassage = "";
   private media: MediaQueryList | null = null;
   private focusNext = "";
   private bubbleScheduled = false;
   private pendingChatId = "";
+
+  /** Starter questions the service generated for this chat's context. */
+  @state() private accessor starterList: string[] = [];
+  @state() private accessor startersLoading = false;
+
+  /** The key the open conversation is created under, until the user leaves it. */
+  private boundKey = "";
+  /** The open chat was prepared but has no messages yet. */
+  private prepared = false;
+  private syncedKey = "";
+  private syncSignature = "";
+  private syncRun = 0;
 
   get msg(): SinglebaseChatMessages {
     return resolveChatMessages(this.messages);
@@ -792,6 +891,11 @@ export class SinglebaseChat extends LitElement {
   /** The open conversation's messages. */
   get thread(): readonly ChatMessage[] {
     return this.msgs;
+  }
+
+  /** The starter questions from `prompts="auto"`, if any. */
+  get starters(): readonly string[] {
+    return this.starterList;
   }
 
   /** `format`, falling back to the default for anything unknown. */
@@ -876,6 +980,7 @@ export class SinglebaseChat extends LitElement {
     window.removeEventListener("offline", this.onNetwork);
     this.media?.removeEventListener("change", this.onMedia);
     this.observer?.disconnect();
+    clearTimeout(this.resizeTimer);
     this.observer = null;
     this.observed = null;
     this.flushToast();
@@ -921,8 +1026,16 @@ export class SinglebaseChat extends LitElement {
         this.observer ??= new ResizeObserver(([entry]) => {
           const width = Math.round(entry.contentRect.width);
           if (width === this.width) return;
-          this.width = width;
-          if (this.sidebarOpen === null) this.sidebarOpen = this.sidebar === "auto" && this.docked;
+          // Apply it after this callback: changing layout inside it makes the
+          // browser report a "ResizeObserver loop". A timer, not an animation
+          // frame, so it also runs while the tab is in the background.
+          clearTimeout(this.resizeTimer);
+          this.resizeTimer = setTimeout(() => {
+            this.width = width;
+            if (this.sidebarOpen === null) {
+              this.sidebarOpen = this.sidebar === "auto" && this.docked;
+            }
+          });
         });
         this.observer.observe(root);
       }
@@ -930,6 +1043,14 @@ export class SinglebaseChat extends LitElement {
 
     if (this.sidebarOpen && this.listState === "idle" && this.resolvedClient) void this.loadChats();
     if (this.pendingChatId && this.resolvedClient) void this.openChat(this.pendingChatId);
+    void this.syncKeyedChat();
+
+    // Bring the clicked passage into view when a document lists several.
+    const shown = this.panel ? `${this.panel.key}:${this.panel.n}` : "";
+    if (shown !== this.shownPassage) {
+      this.shownPassage = shown;
+      this.renderRoot.querySelector(".passage-box.current")?.scrollIntoView({ block: "nearest" });
+    }
 
     if (this.focusNext) {
       const target = this.renderRoot.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -976,6 +1097,7 @@ export class SinglebaseChat extends LitElement {
   /** Starts a new, empty conversation. */
   newChat(): void {
     this.halt();
+    this.leaveKeyedChat();
     this.pendingChatId = "";
     this.savedFiles = [];
     this.loadingThread = false;
@@ -993,6 +1115,7 @@ export class SinglebaseChat extends LitElement {
     const client = this.resolvedClient;
     if (!id) return;
     this.halt();
+    this.leaveKeyedChat();
     this.savedFiles = [];
     const summary = this.chatList.find((chat) => chat._id === id);
     this.activeId = id;
@@ -1017,15 +1140,8 @@ export class SinglebaseChat extends LitElement {
         _id: id
       });
       if (run !== this.run) return;
-      this.chatTitle = data?.title ?? "";
-      this.bookmarked = !!data?.bookmarked;
-      this.msgs = (data?.messages ?? [])
-        .filter((m) => m && (m.role === "user" || m.role === "assistant"))
-        .map((m) => this.fromServer(m));
-      this.savedFiles = toSavedFiles((data as { attachments?: unknown })?.attachments);
+      this.showChat(data);
       this.upsertChat({ ...summary, ...data, _id: id } as ChatSummary);
-      this.stick = true;
-      void this.scrollToBottom();
     } catch (error) {
       if (run !== this.run) return;
       if (isNotFound(error)) {
@@ -1037,6 +1153,146 @@ export class SinglebaseChat extends LitElement {
       }
     } finally {
       if (run === this.run) this.loadingThread = false;
+    }
+  }
+
+  /** Suggested questions under answers: the page's setting, then the reader's. */
+  private get followupsVisible(): boolean {
+    return this.showFollowups && !(this.allowViewOptions && this.viewHidden.followups);
+  }
+
+  /** Source cards and the "searched" row: the page's setting, then the reader's. */
+  private get sourcesVisible(): boolean {
+    return this.showSources && !(this.allowViewOptions && this.viewHidden.sources);
+  }
+
+  private toggleView(key: "followups" | "sources"): void {
+    this.viewHidden = { ...this.viewHidden, [key]: !this.viewHidden[key] };
+    writeViewPrefs(this.viewHidden);
+    this.emit("singlebase-chat-view", {
+      followups: this.followupsVisible,
+      sources: this.sourcesVisible
+    });
+  }
+
+  /** Puts a chat from `llm.get_chat` (or `llm.prepare_chat`) on screen. */
+  private showChat(data: (ChatSummary & { messages?: any[] }) | null | undefined): void {
+    this.chatTitle = data?.title ?? "";
+    this.bookmarked = !!data?.bookmarked;
+    this.msgs = (data?.messages ?? [])
+      .filter((m) => m && (m.role === "user" || m.role === "assistant"))
+      .map((m) => this.fromServer(m));
+    this.savedFiles = toSavedFiles((data as { attachments?: unknown })?.attachments);
+    this.stick = true;
+    void this.scrollToBottom();
+  }
+
+  // ── chat key and starter questions ────────────────────────
+  private get wantsStarters(): boolean {
+    return typeof this.prompts === "string" && this.prompts.trim().toLowerCase() === "auto";
+  }
+
+  /** The user moved to another conversation: stop tying messages to the key. */
+  private leaveKeyedChat(): void {
+    this.syncRun += 1;
+    this.boundKey = "";
+    this.prepared = false;
+    this.startersLoading = false;
+  }
+
+  /** Docsets first, then the page's own retrieval entries. */
+  private baseRetrieval(): Record<string, unknown>[] {
+    const docsets = this.docsetIds;
+    return [
+      ...(docsets.length ? [{ source: "docset", ids: docsets }] : []),
+      ...(this.retrieval ?? [])
+    ];
+  }
+
+  /**
+   * Opens the chat for `chat-key`, and with `prompts="auto"` prepares the chat
+   * with its context so the service returns stored starter questions.
+   *
+   * It runs when the key or the context changes. A change of context alone
+   * never replaces a conversation that already has messages.
+   */
+  private async syncKeyedChat(): Promise<void> {
+    const client = this.resolvedClient;
+    const key = this.chatKey.trim();
+    const auto = this.wantsStarters;
+    if (!client || (!key && !auto)) return;
+    if (this.chatIdAttr || this.pendingChatId) return; // chat-id wins
+
+    const retrieval = this.baseRetrieval();
+    const signature = JSON.stringify([key, auto, this.mode, retrieval]);
+    if (signature === this.syncSignature) return;
+    this.syncSignature = signature;
+
+    const keyChanged = key !== this.syncedKey;
+    this.syncedKey = key;
+    if (!keyChanged && (this.msgs.length || this.busy)) return;
+
+    if (keyChanged) {
+      this.halt();
+      this.activeId = null;
+      this.chatTitle = "";
+      this.bookmarked = false;
+      this.msgs = [];
+      this.savedFiles = [];
+      this.threadError = "";
+    }
+    const sync = ++this.syncRun;
+    this.boundKey = key;
+    this.prepared = false;
+    this.starterList = [];
+    this.startersLoading = auto;
+    this.loadingThread = !!key;
+
+    try {
+      let data: (ChatSummary & { messages?: any[]; starters?: unknown }) | null = null;
+      if (auto) {
+        const payload: Record<string, unknown> = {
+          system_message: this.systemPrompt(),
+          mode: this.mode,
+          starters: 4
+        };
+        if (key) payload.key = key;
+        if (this.model) payload.model = this.model;
+        if (Object.keys(this.params ?? {}).length) payload.params = this.params;
+        if (Object.keys(this.metadata ?? {}).length) payload.metadata = this.metadata;
+        if (retrieval.length) payload.retrieval = retrieval;
+        try {
+          data = await client.llm.call("prepare_chat", payload);
+        } catch (error) {
+          // A service without prepare_chat: the key can still open its chat.
+          if (!key) throw error;
+        }
+      }
+      if (!data?._id && key) data = await client.llm.call("get_chat", { key });
+      if (sync !== this.syncRun || this.msgs.length || this.busy) return;
+
+      if (data?._id) {
+        this.activeId = data._id;
+        this.showChat(data);
+        this.prepared = this.msgs.length === 0;
+        if (!this.prepared) this.upsertChat(data);
+        this.starterList = Array.isArray(data.starters)
+          ? data.starters.map((q) => String(q).trim()).filter(Boolean)
+          : [];
+        if (this.starterList.length) {
+          this.emit("singlebase-chat-starters", { chatId: data._id, starters: this.starterList });
+        }
+      }
+    } catch (error) {
+      if (sync !== this.syncRun) return;
+      // No chat has this key yet: stay on a new one, and the first message
+      // creates it. Starters are a nicety, so their failure isn't shown.
+      if (key && !auto && !isNotFound(error)) this.threadError = this.msg.errLoad;
+    } finally {
+      if (sync === this.syncRun) {
+        this.startersLoading = false;
+        this.loadingThread = false;
+      }
     }
   }
 
@@ -1225,9 +1481,12 @@ export class SinglebaseChat extends LitElement {
     const payload: Record<string, unknown> = { message: user.content, format: "markdown" };
     if (this.activeId) {
       payload._id = this.activeId;
+      // A prepared chat already has its instructions; it only lacks a title.
+      if (this.prepared) payload.title = provisionalTitle(user.content);
     } else {
       payload.title = provisionalTitle(user.content);
       payload.system_message = this.systemPrompt();
+      if (this.boundKey) payload.key = this.boundKey;
     }
     payload.mode = this.mode;
     if (this.model) payload.model = this.model;
@@ -1253,12 +1512,7 @@ export class SinglebaseChat extends LitElement {
       payload.metadata = { ...this.metadata, ...(names.length ? { attachments: names } : {}) };
     }
 
-    const docsets = this.docsetIds;
-    const retrieval = [
-      ...(docsets.length ? [{ source: "docset", ids: docsets }] : []),
-      ...(this.retrieval ?? []),
-      ...(asPayload ? [] : toRetrieval(files))
-    ];
+    const retrieval = [...this.baseRetrieval(), ...(asPayload ? [] : toRetrieval(files))];
     if (retrieval.length) payload.retrieval = retrieval;
     return payload;
   }
@@ -1292,7 +1546,7 @@ export class SinglebaseChat extends LitElement {
     const run = ++this.run;
     const controller = new AbortController();
     this.abort = controller;
-    const isNew = !this.activeId;
+    const isNew = !this.activeId || this.prepared;
     let payload = this.payloadFor(user);
 
     if (this.beforeSend) {
@@ -1346,6 +1600,7 @@ export class SinglebaseChat extends LitElement {
       if (run !== this.run) return;
 
       if (chatId) this.activeId = chatId;
+      this.prepared = false;
       if (isNew) {
         this.chatTitle = data?.title || (payload.title as string);
         this.bookmarked = !!data?.bookmarked;
@@ -1578,6 +1833,7 @@ export class SinglebaseChat extends LitElement {
   private resetViewState() {
     this.panel = null;
     this.menuOpen = false;
+    this.viewOpen = false;
     this.editingKey = "";
     this.editingTitle = false;
     this.showJump = false;
@@ -1863,6 +2119,7 @@ export class SinglebaseChat extends LitElement {
   private onKeydown(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
     if (this.menuOpen) this.menuOpen = false;
+    else if (this.viewOpen) this.viewOpen = false;
     else if (this.panel) this.panel = null;
     else if (this.sidebarOpen && !this.docked) this.sidebarOpen = false;
     else if (this.expanded) this.collapse();
@@ -2283,6 +2540,27 @@ export class SinglebaseChat extends LitElement {
             : nothing
         }
         ${
+          this.allowViewOptions && (this.showFollowups || this.showSources)
+            ? html`<div class="menu-wrap">
+                <button
+                  type="button"
+                  class="icon ${this.viewOpen ? "on" : ""}"
+                  title=${msg.viewOptions}
+                  aria-label=${msg.viewOptions}
+                  aria-haspopup="menu"
+                  aria-expanded=${this.viewOpen ? "true" : "false"}
+                  @click=${() => {
+                    this.menuOpen = false;
+                    this.viewOpen = !this.viewOpen;
+                  }}
+                >
+                  ${I.view()}
+                </button>
+                ${this.viewOpen ? this.renderViewMenu() : nothing}
+              </div>`
+            : nothing
+        }
+        ${
           this.allowExport
             ? html`<div class="menu-wrap">
                 <button
@@ -2293,7 +2571,10 @@ export class SinglebaseChat extends LitElement {
                   aria-label=${msg.exportChat}
                   aria-haspopup="menu"
                   aria-expanded=${this.menuOpen ? "true" : "false"}
-                  @click=${() => (this.menuOpen = !this.menuOpen)}
+                  @click=${() => {
+                    this.viewOpen = false;
+                    this.menuOpen = !this.menuOpen;
+                  }}
                 >
                   ${I.download()}
                 </button>
@@ -2349,6 +2630,30 @@ export class SinglebaseChat extends LitElement {
     </header>`;
   }
 
+  /** Lets the reader hide suggested questions and sources for a cleaner view. */
+  private renderViewMenu() {
+    const msg = this.msg;
+    const items: [string, "followups" | "sources", boolean][] = [];
+    if (this.showFollowups) items.push([msg.viewFollowups, "followups", this.followupsVisible]);
+    if (this.showSources) items.push([msg.viewSources, "sources", this.sourcesVisible]);
+    return html`<div class="menu-scrim" @click=${() => (this.viewOpen = false)}></div>
+      <div class="menu" role="menu">
+        <span class="label">${msg.viewHeading}</span>
+        ${items.map(
+          ([label, key, on]) =>
+            html`<button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked=${on ? "true" : "false"}
+              class="menu-item"
+              @click=${() => this.toggleView(key)}
+            >
+              <span>${label}</span><span class="ext">${on ? I.check() : nothing}</span>
+            </button>`
+        )}
+      </div>`;
+  }
+
   private renderExportMenu() {
     const msg = this.msg;
     const items: [string, string, ChatExportFormat][] = [
@@ -2376,7 +2681,10 @@ export class SinglebaseChat extends LitElement {
 
   /** The suggestion cards. `[]` or `"none"` shows none; unset uses the mode's. */
   private promptList(): ChatPrompt[] {
-    const custom = this.prompts;
+    const custom = this.wantsStarters ? "" : this.prompts;
+    if (this.wantsStarters && this.starterList.length) {
+      return this.starterList.slice(0, 4).map((text) => ({ text }));
+    }
     if (Array.isArray(custom)) {
       return custom
         .map((p) => (typeof p === "string" ? { text: p } : p))
@@ -2419,22 +2727,26 @@ export class SinglebaseChat extends LitElement {
             <p>${this.description || pick("description")}</p>
           </div>
           ${
-            prompts.length
-              ? html`<div class="prompts">
-                  ${prompts.map(
-                    (p) =>
-                      html`<button
-                        type="button"
-                        class="prompt"
-                        part="prompt"
-                        @click=${() => this.send(p.text)}
-                      >
-                        <span class="label">${p.label || "Suggested"}</span>
-                        <span class="prompt-text">${p.text}</span>
-                      </button>`
-                  )}
+            this.startersLoading
+              ? html`<div class="prompts" aria-hidden="true">
+                  ${[0, 1, 2, 3].map(() => html`<div class="prompt skeleton"></div>`)}
                 </div>`
-              : nothing
+              : prompts.length
+                ? html`<div class="prompts">
+                    ${prompts.map(
+                      (p) =>
+                        html`<button
+                          type="button"
+                          class="prompt"
+                          part="prompt"
+                          @click=${() => this.send(p.text)}
+                        >
+                          <span class="label">${p.label || "Suggested"}</span>
+                          <span class="prompt-text">${p.text}</span>
+                        </button>`
+                    )}
+                  </div>`
+                : nothing
           }
         </div></slot
       >
@@ -2586,13 +2898,20 @@ export class SinglebaseChat extends LitElement {
     const count = m.sources.length;
     const cited = citedNumbers(m.content);
     const numbered = m.sources.map((s, i) => describeSource(s, i + 1));
-    const cards = cited.size ? numbered.filter((s) => cited.has(s.n)) : numbered;
+    const cards = groupSources(cited.size ? numbered.filter((s) => cited.has(s.n)) : numbered);
+    const searched = groupSources(numbered);
+    const inPanel = (group: SourceGroup) =>
+      this.panel?.key === m.key && group.items.some((s) => s.n === this.panel!.n);
     const time = m.at
       ? new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
       : "";
     const copyText =
       m.content +
-      (cards.length ? `\n\nSources:\n${cards.map((s) => `[${s.n}] ${s.title}`).join("\n")}` : "");
+      (cards.length
+        ? `\n\nSources:\n${cards
+            .map((g) => `${g.items.map((s) => `[${s.n}]`).join("")} ${g.first.title}`)
+            .join("\n")}`
+        : "");
     const retrievalOpen = this.retrievalOpen.has(m.key);
 
     return html`<div class="msg bot" part="message assistant">
@@ -2617,7 +2936,7 @@ export class SinglebaseChat extends LitElement {
             : nothing
         }
         ${
-          this.showSources && count && !pending
+          this.sourcesVisible && count && !pending
             ? html`<div class="retrieval">
                 <button
                   type="button"
@@ -2631,38 +2950,46 @@ export class SinglebaseChat extends LitElement {
                   }}
                 >
                   <span class="chev">${retrievalOpen ? "▾" : "▸"}</span>
-                  <span style="flex:1">${fill(msg.searchedSources, { n: count })}</span>
+                  <span style="flex:1">${fill(msg.searchedSources, { n: searched.length })}</span>
                   ${m.execTime !== undefined ? html`<span class="ms">${m.execTime.toFixed(1)}s</span>` : nothing}
                 </button>
                 ${
                   retrievalOpen
                     ? html`<div class="retrieval-list">
-                        ${numbered.map(
-                          (s) =>
-                            html`<button
-                              type="button"
-                              class="passage"
-                              @click=${() => (this.panel = { key: m.key, n: s.n })}
+                        ${searched.map((g) => {
+                          const s = g.first;
+                          const scores = g.items
+                            .map((x) => x.score)
+                            .filter((x): x is number => x !== null);
+                          const score = scores.length ? Math.max(...scores) : null;
+                          const detail =
+                            g.items.length > 1
+                              ? fill(msg.passageCount, { n: g.items.length })
+                              : s.section;
+                          return html`<button
+                            type="button"
+                            class="passage"
+                            @click=${() => (this.panel = { key: m.key, n: s.n })}
+                          >
+                            <span class="n">${s.n}</span>
+                            <span class="what"
+                              ><span>${s.title}${detail ? ` · ${detail}` : ""}</span
+                              ><span>${s.collection || s.path}</span></span
                             >
-                              <span class="n">${s.n}</span>
-                              <span class="what"
-                                ><span>${s.title}${s.section ? ` · ${s.section}` : ""}</span
-                                ><span>${s.collection || s.path}</span></span
-                              >
-                              ${
-                                s.score !== null
-                                  ? html`<span class="relevance"
-                                      ><span class="score">${s.score.toFixed(2)}</span>
-                                      <span class="relevance-track"
-                                        ><span
-                                          class="relevance-fill"
-                                          style="width:${Math.round(s.score * 100)}%"
-                                        ></span></span
-                                    ></span>`
-                                  : html`<span></span>`
-                              }
-                            </button>`
-                        )}
+                            ${
+                              score !== null
+                                ? html`<span class="relevance"
+                                    ><span class="score">${score.toFixed(2)}</span>
+                                    <span class="relevance-track"
+                                      ><span
+                                        class="relevance-fill"
+                                        style="width:${Math.round(score * 100)}%"
+                                      ></span></span
+                                  ></span>`
+                                : html`<span></span>`
+                            }
+                          </button>`;
+                        })}
                       </div>`
                     : nothing
                 }
@@ -2682,25 +3009,30 @@ export class SinglebaseChat extends LitElement {
             : nothing
         }
         ${
-          this.showSources && done && cards.length
+          this.sourcesVisible && done && cards.length
             ? html`<div class="cards">
                 <span class="label">${cited.size ? msg.sourcesCited : msg.sourcesRetrieved}</span>
                 <div class="card-grid">
-                  ${cards.map(
-                    (s) =>
-                      html`<button
-                        type="button"
-                        class="source-card ${this.panel?.key === m.key && this.panel.n === s.n ? "active" : ""}"
-                        @click=${() => (this.panel = { key: m.key, n: s.n })}
+                  ${cards.map((g) => {
+                    const s = g.first;
+                    const detail =
+                      g.items.length > 1
+                        ? fill(msg.passageCount, { n: g.items.length })
+                        : s.section;
+                    return html`<button
+                      type="button"
+                      class="source-card ${inPanel(g) ? "active" : ""}"
+                      @click=${() => (this.panel = { key: m.key, n: s.n })}
+                    >
+                      <span class="top"
+                        ><span class="nums"
+                          >${g.items.map((x) => html`<span class="num">${x.n}</span>`)}</span
+                        >${s.collection ? html`<span class="label">${s.collection}</span>` : nothing}</span
                       >
-                        <span class="top"
-                          ><span class="num">${s.n}</span
-                          >${s.collection ? html`<span class="label">${s.collection}</span>` : nothing}</span
-                        >
-                        <span class="t">${s.title}${s.section ? ` · ${s.section}` : ""}</span>
-                        <span class="s">${s.text}</span>
-                      </button>`
-                  )}
+                      <span class="t">${s.title}${detail ? ` · ${detail}` : ""}</span>
+                      <span class="s">${s.text}</span>
+                    </button>`;
+                  })}
                 </div>
               </div>`
             : nothing
@@ -2807,7 +3139,7 @@ export class SinglebaseChat extends LitElement {
             : nothing
         }
         ${
-          this.showFollowups && done && latest && !this.busy && m.followups.length
+          this.followupsVisible && done && latest && !this.busy && m.followups.length
             ? html`<div class="followups">
                 ${m.followups.map(
                   (q) =>
@@ -3244,15 +3576,21 @@ export class SinglebaseChat extends LitElement {
     if (!s) return nothing;
     const msg = this.msg;
     const cited = citedNumbers(m.content);
-    const others = numbered.filter((o) => o.n !== s.n && (!cited.size || cited.has(o.n)));
-    const refKey = `ref:${m.key}:${s.n}`;
-    const reference = `"${s.text}"\n— ${s.title} [${s.n}]${s.path ? `\n${s.path}` : ""}${s.updated ? ` · Updated ${s.updated}` : ""}`;
+    const used = numbered.filter((o) => o.n === s.n || !cited.size || cited.has(o.n));
+    const groups = groupSources(used);
+    // Every cited passage of this document, with the chosen one marked.
+    const passages = groups.find((g) => g.doc === s.doc)?.items ?? [s];
+    const others = groups.filter((g) => g.doc !== s.doc);
+    const scores = passages.map((x) => x.score).filter((x): x is number => x !== null);
     const meta = [
       s.updated ? `Updated ${s.updated}` : "",
-      s.score !== null ? `Relevance ${s.score.toFixed(2)}` : ""
+      scores.length ? `Relevance ${Math.max(...scores).toFixed(2)}` : "",
+      passages.length > 1 ? fill(msg.passageCount, { n: passages.length }) : ""
     ]
       .filter(Boolean)
       .join(" · ");
+    const reference = (x: typeof s) =>
+      `"${x.text}"\n— ${x.title} [${x.n}]${x.path ? `\n${x.path}` : ""}${x.updated ? ` · Updated ${x.updated}` : ""}`;
 
     return html`<aside
       class="panel ${this.panelDocked ? "docked" : "overlay"}"
@@ -3262,7 +3600,7 @@ export class SinglebaseChat extends LitElement {
     >
       <div class="panel-head">
         <span class="label"
-          >${fill(msg.sourceLabel, { n: s.n })}${s.collection ? ` · ${s.collection}` : ""}</span
+          >${fill(msg.sourceLabel, { n: passages.map((x) => x.n).join(", ") })}${s.collection ? ` · ${s.collection}` : ""}</span
         >
         <button type="button" class="text-btn underline" @click=${() => (this.panel = null)}>
           ${msg.close}
@@ -3271,25 +3609,39 @@ export class SinglebaseChat extends LitElement {
       <div class="panel-body">
         <div class="panel-meta">
           <h3>${s.title}</h3>
-          ${s.section ? html`<span class="meta">${s.section}</span>` : nothing}
+          ${passages.length === 1 && s.section ? html`<span class="meta">${s.section}</span>` : nothing}
           ${s.path ? html`<span class="path">${s.path}</span>` : nothing}
           ${meta ? html`<span class="meta">${meta}</span>` : nothing}
         </div>
-        <div class="passage-box">
-          <span class="text">${s.text}</span>
-          <div class="passage-foot">
-            <span class="label">${msg.citedPassage}</span>
-            <button
-              type="button"
-              class="copy-ref"
-              title=${msg.copyReference}
-              aria-label=${msg.copyReference}
-              @click=${() => this.copy(refKey, reference)}
-            >
-              ${I.copy()}<span>${this.copiedKey === refKey ? msg.copied : msg.copy}</span>
-            </button>
-          </div>
-        </div>
+        ${passages.map((x) => {
+          const refKey = `ref:${m.key}:${x.n}`;
+          return html`<div
+            class="passage-box ${passages.length > 1 && x.n === s.n ? "current" : ""}"
+            data-n=${x.n}
+          >
+            ${
+              passages.length > 1
+                ? html`<span class="passage-head"
+                    ><span class="num">${x.n}</span
+                    >${x.section ? html`<span class="meta">${x.section}</span>` : nothing}</span
+                  >`
+                : nothing
+            }
+            <span class="text">${x.text}</span>
+            <div class="passage-foot">
+              <span class="label">${msg.citedPassage}</span>
+              <button
+                type="button"
+                class="copy-ref"
+                title=${msg.copyReference}
+                aria-label=${msg.copyReference}
+                @click=${() => this.copy(refKey, reference(x))}
+              >
+                ${I.copy()}<span>${this.copiedKey === refKey ? msg.copied : msg.copy}</span>
+              </button>
+            </div>
+          </div>`;
+        })}
       </div>
       ${
         others.length
@@ -3297,13 +3649,13 @@ export class SinglebaseChat extends LitElement {
               <span class="label">${msg.alsoCited}</span>
               <div class="chips">
                 ${others.map(
-                  (o) =>
+                  (g) =>
                     html`<button
                       type="button"
                       class="chip"
-                      @click=${() => (this.panel = { key: m.key, n: o.n })}
+                      @click=${() => (this.panel = { key: m.key, n: g.first.n })}
                     >
-                      ${o.n} · ${o.title}
+                      ${g.items.map((x) => x.n).join(", ")} · ${g.first.title}
                     </button>`
                 )}
               </div>

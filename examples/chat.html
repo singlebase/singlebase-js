@@ -313,6 +313,7 @@
   <body>
     <aside class="options" aria-label="Options">
       <div>
+        <a class="back-link" href="./index.html" style="display:inline-block;margin-bottom:10px;font:500 12px/1.4 'Geist Mono',ui-monospace,monospace;letter-spacing:.04em;color:#61666C;text-decoration:none;">&larr; All examples</a>
         <h1>&lt;singlebase-chat&gt;</h1>
         <p class="lede">Every option, applied live with <code>configure()</code>. Mock <code>llm</code> service — nothing leaves your machine.</p>
       </div>
@@ -394,6 +395,7 @@
           <label><input type="checkbox" data-key="showFollowups" /> show-followups</label>
           <label><input type="checkbox" data-key="allowSearch" /> allow-search</label>
           <label><input type="checkbox" data-key="showSources" /> show-sources</label>
+          <label><input type="checkbox" data-key="allowViewOptions" /> allow-view-options</label>
           <label><input type="checkbox" data-key="showNewChat" /> show-new-chat</label>
           <label><input type="checkbox" data-key="showBookmarked" /> show-bookmarked</label>
           <label><input type="checkbox" data-key="autoTitle" /> auto-title</label>
@@ -408,7 +410,8 @@
         <label class="field"><span>eyebrow <small>(empty hides it)</small></span><input data-key="eyebrow" placeholder="Per-mode default" /></label>
         <label class="field"><span>heading</span><input data-key="heading" placeholder="Per-mode default" /></label>
         <label class="field"><span>description</span><input data-key="description" placeholder="Per-mode default" /></label>
-        <label class="field"><span>prompts <small>(| separated)</small></span><textarea rows="2" data-key="prompts" placeholder="Per-mode defaults · none hides them"></textarea></label>
+        <label class="field"><span>prompts <small>(| separated)</small></span><textarea rows="2" data-key="prompts" placeholder="Per-mode defaults · none hides them · auto asks the service"></textarea></label>
+        <label class="field"><span>chat-key <small>(reopens the same chat)</small></span><input data-key="chatKey" placeholder="order-4411" /></label>
         <label class="field"><span>logo-url</span><input data-key="logoUrl" placeholder="https://…" /></label>
         <label class="field"><span>bubble-text</span><input data-key="bubbleText" /></label>
         <label class="field"><span>docsets <small>(comma-separated)</small></span><input data-key="docsets" placeholder="support, billing" /></label>
@@ -554,10 +557,27 @@
           async call(method, p = {}, options = {}) {
             await wait(method === "chat" ? 1400 : 250);
             if (options.signal?.aborted) throw new Error("ABORTED");
-            const chat = store.chats.find((c) => c._id === p._id);
+            // A chat is found by its id, or by its key (get_chat and prepare_chat).
+            const byKey = p.key && !p._id ? store.chats.find((c) => c.key === p.key) : null;
+            const chat = store.chats.find((c) => c._id === p._id) ?? byKey;
             switch (method) {
               case "list_chats":
-                return { items: store.chats.map(summary) };
+                // Prepared chats nobody has written in stay out of the list.
+                return { items: store.chats.filter((c) => !c.draft).map(summary) };
+              case "prepare_chat": {
+                let c = chat;
+                if (!c) {
+                  c = { _id: id(), key: p.key ?? null, title: null, bookmarked: false, draft: true, messages: [], attachments: [] };
+                  store.chats.unshift(c);
+                }
+                // Starters are made once and kept, as the service does.
+                if (p.starters && !c.starters) {
+                  c.starters = p.retrieval?.length
+                    ? ["What does this cover?", "Summarize the key points", "What changed most recently?", "What should I check first?"]
+                    : [];
+                }
+                return { ...summary(c), messages: c.messages, attachments: c.attachments ?? [], starters: c.starters ?? [] };
+              }
               case "get_chat":
                 if (!chat) throw Object.assign(new Error("NOT_FOUND"), { details: { status: 404 } });
                 return { ...summary(chat), messages: chat.messages, attachments: chat.attachments ?? [] };
@@ -568,10 +588,15 @@
                 }
                 let c = chat;
                 if (!c) {
-                  c = { _id: id(), title: p.title, bookmarked: false, messages: [], attachments: [] };
+                  c = { _id: id(), key: p.key ?? null, title: p.title, bookmarked: false, messages: [], attachments: [] };
                   store.chats.unshift(c);
                 }
                 c._modified_at = now();
+                // the first message turns a prepared chat into a real one
+                if (c.draft) {
+                  c.draft = false;
+                  c.title = p.title ?? c.title;
+                }
                 // attachments: keep the saved ones on the chat, like the service
                 const attachments = (p.attachments ?? []).map((a) => {
                   const entry = { type: a.type, name: a.name, mime: a.mime, size: a.size, saved: a.save_attachment !== false, status: "ready" };
@@ -647,6 +672,7 @@
         showFollowups: true,
         allowSearch: true,
         showSources: true,
+        allowViewOptions: true,
         showNewChat: true,
         showBookmarked: true,
         autoTitle: true,
@@ -657,6 +683,7 @@
         heading: "",
         description: "",
         prompts: "",
+        chatKey: "",
         logoUrl: "",
         bubbleText: "Hi, questions about sign-in or the API? Ask me here.",
         footnote: "Acme Assistant can make mistakes. Check important details."

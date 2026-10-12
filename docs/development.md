@@ -13,10 +13,17 @@ pnpm verify       # format check + build + test, as CI runs it
 pnpm example      # serves the repo at http://localhost:4517
 ```
 
-Open `examples/index.html` (the auth widget), `examples/customize.html`
-(the visual customizer), `examples/uploader.html` (the uploader),
-`examples/chat.html` (the chat) or `examples/spa.html` (the client in a
-single-page app). All run against mocks.
+Open `http://localhost:4517/examples/` for the list of example pages:
+
+| Page | Shows |
+| --- | --- |
+| `auth.html` | The auth widget, in each layout |
+| `auth-spa.html` | The client and auth elements in a single-page app |
+| `customize.html` | The visual customizer for the auth widget |
+| `uploader.html` | The uploader |
+| `chat.html` | The chat, with every option |
+
+All run against mocks. Each page links back to the list.
 
 ## Publish
 

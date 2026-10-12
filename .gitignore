@@ -7,3 +7,4 @@ _trash/
 coverage/
 *.log
 .claude/
+TODO.md

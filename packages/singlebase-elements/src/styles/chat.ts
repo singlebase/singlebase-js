@@ -748,6 +748,20 @@ export const chatStyles = css`
     box-shadow: 0 6px 18px -10px rgba(22, 24, 26, 0.25);
   }
 
+  /* A starter question that hasn't arrived yet. */
+  .prompt.skeleton {
+    min-height: 62px;
+    cursor: default;
+    background: var(--c-soft, rgba(22, 24, 26, 0.04));
+    border-style: dashed;
+    animation: aiBreathe 1.6s ease-in-out infinite;
+  }
+
+  .prompt.skeleton:hover {
+    border-color: var(--c-line);
+    box-shadow: none;
+  }
+
   .prompt .label {
     font-size: 10.5px;
     letter-spacing: 0.06em;
@@ -1730,6 +1744,12 @@ export const chatStyles = css`
     background: var(--c-bg);
   }
 
+  .source-card .nums {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+
   .source-card .t {
     font-size: 13px;
     font-weight: 500;
@@ -1826,6 +1846,19 @@ export const chatStyles = css`
     border-radius: var(--c-r2);
     background: var(--c-hover);
     border: 1px solid var(--c-strong);
+  }
+
+  /* The passage the reader clicked, among several from one document. */
+  .passage-box.current {
+    border-color: var(--c-ink);
+    box-shadow: 0 0 0 1px var(--c-ink);
+  }
+
+  .passage-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
 
   .passage-box .text {

@@ -71,6 +71,24 @@ a transcript page or a shared answer:
 
 A `chat-id` set before the client exists waits for it, then opens.
 
+**Your own key.** `chat-key` ties the element to one conversation by a key you
+choose, such as an order or ticket number, so you don't have to store a chat
+id:
+
+```html
+<singlebase-chat chat-key="order-4411"></singlebase-chat>
+```
+
+- **Lookup:** if the signed-in user already has a chat with that key, it opens.
+- **First use:** otherwise the chat starts empty, and the first message creates
+  it under the key. The same key then reopens it on any device.
+- **Per user:** keys are unique per signed-in user. Two users with
+  `order-4411` each get their own chat.
+- **Format:** letters, digits, `.`, `_`, `:` and `-`, up to 128 characters.
+- **With `chat-id`:** `chat-id` wins when both are set.
+- **New chat:** once the reader starts a **New chat**, the key no longer
+  applies to what they write.
+
 Below 560px, inline and launcher panels go full screen. Esc closes the topmost
 panel, drawer or expanded view.
 
@@ -123,6 +141,18 @@ with relevance bars, cards under the answer, and numbered chips in the text. A
 chip or card opens the source panel with the passage, its path, **Copy** (the
 passage with its reference), and the other cited sources.
 
+**One card per document.** A long file is searched in passages, and each
+passage is a numbered source. The chips in the text keep pointing at the exact
+passage, but the cards, the searched row and the panel group them by document:
+
+- a card shows every passage number it covers and "3 passages";
+- the searched row counts documents and shows each one's best relevance;
+- the panel shows the document once, lists its cited passages, and marks the
+  one that was clicked.
+
+Passages are grouped by the document id the service returns, or by path, then
+title, when there's none.
+
 ---
 
 ## Conversations
@@ -148,6 +178,12 @@ conversation:
 The service answers in one piece; the chat reveals it progressively (about a
 second and a half) so it reads like a stream. With reduced motion it appears at
 once.
+
+**A cleaner view.** `allow-view-options` adds a header menu where the reader
+can hide the suggested questions and the sources under answers. Their choice
+is remembered in their browser. It only offers what the page hasn't turned off
+itself (`show-followups`, `show-sources`), and the `[n]` chips in the text
+stay.
 
 If a chat was deleted elsewhere, its reply fails with `NOT_FOUND`: the chat drops
 the id, and **Retry** sends the message as a new chat. Other failures show an
@@ -279,6 +315,31 @@ chat.configure({
 ```
 
 In markup, `prompts` is `|`-separated: `prompts="How do refunds work? | Reset my password"`.
+
+**Starter questions from the context.** `prompts="auto"` asks the service to
+read what the chat was given (`retrieval`, `docsets`' content sources and saved
+attachments) and suggest opening questions:
+
+```html
+<singlebase-chat chat-key="order-4411" prompts="auto" mode="rag"
+  retrieval='[{"source":"json","data":{"order":4411,"status":"shipped"}}]'></singlebase-chat>
+```
+
+- **When:** before the first message, the chat is prepared with its context
+  (`llm.prepare_chat`). The cards show as placeholders until the questions
+  arrive.
+- **Stored:** the questions are kept on the chat, so a reload shows the same
+  ones without another model call. They're made again only when the context
+  changes.
+- **With a key:** use `chat-key` so reloads reuse one prepared chat. Without
+  it, each page load prepares a new one.
+- **Sources that count:** content (`docs`, `json`, `csv`, `data`, files).
+  Search-only sources such as a docset have nothing to read up front, so they
+  produce none.
+- **Fallback:** if there are no questions, or the service can't make them, the
+  mode's default prompts show instead.
+- **Reading them:** `chat.starters` has the list, and
+  `singlebase-chat-starters` fires when they arrive.
 
 Or replace the whole screen with your own markup. It shows until the first
 message is sent:
@@ -447,6 +508,8 @@ el.addEventListener("singlebase-chat-response", (e) => console.log(e.detail.mess
 | `singlebase-chat-feedback` | `{ chatId, messageId, value, text }` | 👍 (`up`) or 👎 (`down`) |
 | `singlebase-chat-export` | `{ chatId, format }` | A chat was exported |
 | `singlebase-chat-files` | `{ files }` | Files were attached |
+| `singlebase-chat-starters` | `{ chatId, starters }` | Starter questions arrived (`prompts="auto"`) |
+| `singlebase-chat-view` | `{ followups, sources }` | The reader changed the view options |
 | `singlebase-chat-open` / `-close` / `-expand` | — / — / `{ expanded }` | Launcher and panel state |
 
 Events bubble out of the shadow DOM.
@@ -474,11 +537,13 @@ Events bubble out of the shadow DOM.
 | `save-attachments` | on | Keep attached files on the chat (`attachments-mode="payload"`) |
 | `show-followups` | on | Show them under the latest reply |
 | `show-sources` | on | The "Cited sources" cards and "Searched n sources" row under answers (the `[n]` chips stay) |
+| `allow-view-options` | off | A header menu where the reader can hide suggested questions and sources |
 | `show-new-chat` | on | The New chat button |
 | `show-bookmarked` | on | The pinned "Bookmarked" group in the chat list; off, bookmarked chats stay in their date groups |
 | `allow-search` | on | The chat list's search box |
 | `auto-title` | on | Retitle after the first reply |
 | `chat-id` | — | Open this chat on load |
+| `chat-key` | — | Your own key for the conversation: opens the chat that has it, or creates it on the first message |
 | `sidebar` | `auto` | The chat list: `auto` (docks when there's room), `open`, `closed`, or `none` (no list and no toggle) |
 | `show-title` | on | `="false"` hides the header title |
 | `position` | `right` | Launcher side |
@@ -488,7 +553,7 @@ Events bubble out of the shadow DOM.
 | `logo-url` | — | Shown on the welcome view |
 | `heading` / `description` | per mode | [Welcome](#welcome-screen) copy |
 | `eyebrow` | per mode | The label above the heading. `eyebrow=""` hides it |
-| `prompts` | per mode | Suggested prompts, `\|`-separated (up to 4). `"none"` hides them |
+| `prompts` | per mode | Suggested prompts, `\|`-separated (up to 4). `"none"` hides them; `"auto"` asks the service for starter questions from the context |
 | `allow-upload` / `allow-export` | on | The paperclip / the export menu |
 | `allow-copy` | on | Copy buttons on messages |
 | `allow-regenerate` | on | Regenerate on the latest reply |
@@ -514,6 +579,7 @@ Events bubble out of the shadow DOM.
 | `beforeSend` | `(payload, { chatId, isNew, message }) => payload \| false`, before each message is sent |
 | `afterParse` | `(blocks, { message, format }) => blocks`, before a reply is drawn |
 | `chatId` / `thread` / `chats` | The open chat's id, its messages, and the loaded list |
+| `starters` | The starter questions from `prompts="auto"` |
 | `attachments` | Files the service keeps on the open chat |
 | `send(text)` | Send a message (no argument sends the composer's text) |
 | `newChat()` / `openChat(id)` | Start a chat / open a saved one |
@@ -550,5 +616,9 @@ The chat relies on these `llm` service features:
 - **Docsets** are resolved by the API from the console-managed definitions.
 - **Attachments** are kept on the chat, listed in `llm.get_chat`, and removed
   with `llm.remove_chat_attachment`.
+- **Chat keys and starter questions** (`chat-key`, `prompts="auto"`) need
+  `key` on `llm.chat` / `llm.get_chat` and the `llm.prepare_chat` operation.
+  On a service without them, the chat still works: `prompts="auto"` shows the
+  default prompts.
 - **Retrieval** entries use `source`; web keys may only use `docset`, `docs`,
   `json`, `csv`, `data` and `attachments`.

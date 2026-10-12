@@ -232,12 +232,13 @@ the API, not the payload.
 | `llm.ask` | A one-off conversational answer | `message` |
 | `llm.embed` | Embeddings | `documents` |
 | `llm.list_chats` | The user's conversations | — |
-| `llm.get_chat` | One conversation with its messages | `_id` |
-| `llm.update_chat` | Rename and/or bookmark | `_id` |
+| `llm.get_chat` | One conversation with its messages | `_id` or `key` |
+| `llm.update_chat` | Rename, bookmark, or set the `key` | `_id` |
 | `llm.bookmark_chat` | Bookmark a conversation | `_id`, `bookmarked` |
 | `llm.delete_chat` | Delete a conversation | `_id` |
 | `llm.bookmark_chat_message` | Bookmark one message | `_id`, `message_id`, `bookmarked` |
 | `llm.delete_chat_message` | Delete one message | `_id`, `message_id` |
+| `llm.prepare_chat` | Set a chat's context before its first message and get stored starter questions | — |
 
 ```js
 const answer = await sbc.llm.ask({ message: "What changed in Q3?" });
@@ -246,6 +247,25 @@ const answer = await sbc.llm.ask({ message: "What changed in Q3?" });
 let turn = await sbc.llm.chat({ message: "Plan a launch", format: "markdown" });
 turn = await sbc.llm.chat({ _id: turn._id, message: "Make it shorter" });
 ```
+
+A chat can also carry a `key` of your own, unique per signed-in user, so you
+don't have to store its `_id`:
+
+```js
+// The first call creates the chat under the key; later calls continue it.
+await sbc.llm.chat({ key: "order-4411", message: "Where is it?" });
+const chat = await sbc.llm.get_chat({ key: "order-4411" });
+
+// Give a chat its context up front and get starter questions, kept on the chat.
+const prepared = await sbc.llm.prepare_chat({
+  key: "order-4411",
+  retrieval: [{ source: "json", data: order }],
+  starters: true
+});
+prepared.starters; // ["When will it arrive?", …]
+```
+
+Keys and `llm.prepare_chat` need a service version that supports them.
 
 `llm.chat` and `llm.ask` take a `retrieval` array to ground one turn in your
 data: `kdb`, `vector`, `docs`, `json`, `csv`, `data`, `generate` or `s3`

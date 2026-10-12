@@ -118,9 +118,10 @@ goes stale.
 pnpm install && pnpm example     # http://localhost:4517/examples/
 ```
 
-`index.html` (auth), `customize.html` (a visual customizer that generates the
-code), `uploader.html`, `chat.html` and `spa.html` (the client in a single-page
-app). All run against mocks, with no account needed.
+That opens a list of the example pages: `auth.html`, `auth-spa.html` (the client
+in a single-page app), `customize.html` (a visual customizer that generates
+the code), `uploader.html` and `chat.html`. All run against mocks, with no
+account needed.
 
 ## License
 

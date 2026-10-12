@@ -63,6 +63,10 @@ export interface SinglebaseChatMessages {
 
   // export menu
   exportHeading: string;
+  viewOptions: string;
+  viewHeading: string;
+  viewFollowups: string;
+  viewSources: string;
   exportMarkdown: string;
   exportJson: string;
   exportText: string;
@@ -95,6 +99,7 @@ export interface SinglebaseChatMessages {
   sourceLabel: string;
   openSource: string;
   citedPassage: string;
+  passageCount: string;
   copyReference: string;
   alsoCited: string;
   close: string;
@@ -196,6 +201,10 @@ export const defaultChatMessages: SinglebaseChatMessages = {
   minimize: "Minimize chat",
 
   exportHeading: "Export this chat",
+  viewOptions: "View options",
+  viewHeading: "Show in answers",
+  viewFollowups: "Suggested questions",
+  viewSources: "Sources",
   exportMarkdown: "Markdown",
   exportJson: "JSON",
   exportText: "Plain text",
@@ -226,6 +235,7 @@ export const defaultChatMessages: SinglebaseChatMessages = {
   sourceLabel: "Source {n}",
   openSource: "Open source {n}",
   citedPassage: "Cited passage",
+  passageCount: "{n} passages",
   copyReference: "Copy passage with reference",
   alsoCited: "Also cited",
   close: "Close",

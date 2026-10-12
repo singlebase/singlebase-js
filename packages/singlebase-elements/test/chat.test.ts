@@ -1264,3 +1264,411 @@ describe("<singlebase-chat> embeds and config", () => {
     expect($(el, ".error-card")!.textContent).to.contain("isn't connected");
   });
 });
+
+describe("<singlebase-chat> chat key and starter questions", () => {
+  const notFound = () => {
+    throw Object.assign(new Error("NOT_FOUND"), { details: { status: 404 } });
+  };
+  const savedChat = {
+    _id: "k1",
+    key: "order-4411",
+    title: "Order 4411",
+    messages: [
+      { _id: "u1", role: "user", content: "Where is it?" },
+      { _id: "a1", role: "assistant", content: "On its way." }
+    ]
+  };
+  const called = (client: { calls: Call[] }, method: string) =>
+    client.calls.filter((c) => c.method === method);
+  const chatPayloads = (client: { calls: Call[] }) => called(client, "chat").map((c) => c.payload);
+
+  it("opens the chat that has the key, then continues it by id", async () => {
+    const client = llmClient({ get_chat: () => savedChat });
+    const el = await mount(
+      html`<singlebase-chat chat-key="order-4411" auto-title="false"></singlebase-chat>`,
+      client
+    );
+    await until(() => el.thread.length === 2);
+
+    expect(called(client, "get_chat")[0].payload).to.deep.equal({ key: "order-4411" });
+    expect(el.chatId).to.equal("k1");
+
+    await el.send("Any update?");
+    await until(() => el.thread.length === 4 && settled(el)());
+    const turn = chatPayloads(client)[0];
+    expect(turn._id).to.equal("k1");
+    expect(turn.key).to.equal(undefined);
+  });
+
+  it("creates the chat under the key when none exists yet", async () => {
+    const client = llmClient({ get_chat: notFound });
+    const el = await mount(
+      html`<singlebase-chat chat-key="order-4411" auto-title="false"></singlebase-chat>`,
+      client
+    );
+    await until(() => called(client, "get_chat").length === 1);
+    await el.updateComplete;
+    expect($(el, ".toast")).to.not.exist;
+    expect(el.chatId).to.equal(null);
+
+    await el.send("Where is it?");
+    await until(settled(el));
+    const turn = chatPayloads(client)[0];
+    expect(turn.key).to.equal("order-4411");
+    expect(turn._id).to.equal(undefined);
+  });
+
+  it("stops using the key once the user starts a new chat", async () => {
+    const client = llmClient({ get_chat: notFound });
+    const el = await mount(
+      html`<singlebase-chat chat-key="order-4411" auto-title="false"></singlebase-chat>`,
+      client
+    );
+    await until(() => called(client, "get_chat").length === 1);
+    el.newChat();
+    await el.send("Something else");
+    await until(settled(el));
+    expect(chatPayloads(client)[0].key).to.equal(undefined);
+    expect(called(client, "get_chat")).to.have.length(1);
+  });
+
+  it("lets chat-id win over chat-key", async () => {
+    const client = llmClient({ get_chat: () => ({ ...savedChat, _id: "c9" }) });
+    const el = await mount(
+      html`<singlebase-chat chat-id="c9" chat-key="order-4411"></singlebase-chat>`,
+      client
+    );
+    await until(() => el.thread.length === 2);
+    expect(called(client, "get_chat").map((c) => c.payload)).to.deep.equal([{ _id: "c9" }]);
+  });
+
+  it("prepares the chat with its context and shows the stored starters", async () => {
+    const client = llmClient({
+      prepare_chat: () => ({
+        _id: "p1",
+        key: "order-4411",
+        title: null,
+        draft: true,
+        messages: [],
+        starters: ["When will it arrive?", "Can I change the address?"]
+      })
+    });
+    const el = await mount(
+      html`<singlebase-chat
+        chat-key="order-4411"
+        prompts="auto"
+        mode="rag"
+        auto-title="false"
+        retrieval='[{"source":"json","data":{"order":4411}}]'
+      ></singlebase-chat>`,
+      client
+    );
+    await until(() => el.starters.length === 2);
+    await el.updateComplete;
+
+    const prepare = called(client, "prepare_chat")[0].payload;
+    expect(prepare.key).to.equal("order-4411");
+    expect(prepare.starters).to.equal(4);
+    expect(prepare.mode).to.equal("rag");
+    expect(prepare.retrieval).to.deep.equal([{ source: "json", data: { order: 4411 } }]);
+    expect(prepare.system_message).to.be.a("string");
+    expect(called(client, "get_chat")).to.have.length(0);
+
+    const cards = $$(el, ".prompt .prompt-text").map((c) => c.textContent!.trim());
+    expect(cards).to.deep.equal(["When will it arrive?", "Can I change the address?"]);
+
+    // The first message goes to the prepared chat: its id, a title, no second
+    // copy of the instructions.
+    $$(el, ".prompt")[0].click();
+    await until(settled(el));
+    const turn = chatPayloads(client)[0];
+    expect(turn._id).to.equal("p1");
+    expect(turn.message).to.equal("When will it arrive?");
+    expect(turn.title).to.equal("When will it arrive?");
+    expect(turn.system_message).to.equal(undefined);
+    expect(turn.key).to.equal(undefined);
+  });
+
+  it("falls back to the mode's prompts when starters can't be made", async () => {
+    const client = llmClient({
+      prepare_chat: () => {
+        throw new Error("UNKNOWN_OPERATION");
+      }
+    });
+    const el = await mount(html`<singlebase-chat prompts="auto"></singlebase-chat>`, client);
+    await until(() => called(client, "prepare_chat").length === 1);
+    await aTimeout(0);
+    await el.updateComplete;
+
+    expect(el.starters).to.have.length(0);
+    expect($$(el, ".prompt.skeleton")).to.have.length(0);
+    expect($$(el, ".prompt")).to.have.length(4);
+    expect($(el, ".error-card")).to.not.exist;
+  });
+
+  it("still opens the keyed chat on a service without prepare_chat", async () => {
+    const client = llmClient({
+      prepare_chat: () => {
+        throw new Error("UNKNOWN_OPERATION");
+      },
+      get_chat: () => savedChat
+    });
+    const el = await mount(
+      html`<singlebase-chat chat-key="order-4411" prompts="auto"></singlebase-chat>`,
+      client
+    );
+    await until(() => el.thread.length === 2);
+    expect(el.chatId).to.equal("k1");
+  });
+
+  it("doesn't replace an open conversation when only the context changes", async () => {
+    const client = llmClient({ prepare_chat: () => ({ _id: "p1", messages: [], starters: [] }) });
+    const el = await mount(
+      html`<singlebase-chat prompts="auto" auto-title="false"></singlebase-chat>`,
+      client
+    );
+    await until(() => called(client, "prepare_chat").length === 1);
+    await el.send("Hello");
+    await until(settled(el));
+
+    el.retrieval = [{ source: "json", data: { page: 2 } }];
+    await el.updateComplete;
+    await aTimeout(20);
+    expect(called(client, "prepare_chat")).to.have.length(1);
+    expect(el.thread).to.have.length(2);
+  });
+});
+
+describe("<singlebase-chat> reader view options", () => {
+  const withSources = () =>
+    llmClient({
+      chat: () => ({
+        _id: "c1",
+        message: {
+          _id: "a1",
+          reply_to: "u1",
+          content: "Codes last 10 minutes [1].\n\nFOLLOWUPS: Why? | How?",
+          sources: [{ n: 1, type: "docs", title: "Codes", content: "Codes last 10 minutes." }]
+        }
+      })
+    });
+  const viewButton = (el: SinglebaseChat) => $(el, 'button[aria-label="View options"]');
+
+  beforeEach(() => localStorage.removeItem("singlebase-chat:view"));
+  afterEach(() => localStorage.removeItem("singlebase-chat:view"));
+
+  it("is off by default: no menu, nothing hidden", async () => {
+    const el = await mount(
+      html`<singlebase-chat auto-title="false"></singlebase-chat>`,
+      withSources()
+    );
+    await el.send("q");
+    await until(settled(el));
+    await el.updateComplete;
+    expect(viewButton(el)).to.not.exist;
+    expect($$(el, ".followup").length).to.be.greaterThan(0);
+  });
+
+  it("lets the reader hide suggested questions and sources, and remembers it", async () => {
+    const el = await mount(
+      html`<singlebase-chat allow-view-options auto-title="false"></singlebase-chat>`,
+      withSources()
+    );
+    await el.send("q");
+    await until(settled(el));
+    await el.updateComplete;
+    const before = {
+      followups: $$(el, ".followup").length,
+      sources: $$(el, ".source-card").length
+    };
+    expect(before.followups).to.be.greaterThan(0);
+    expect(before.sources).to.be.greaterThan(0);
+
+    viewButton(el)!.click();
+    await el.updateComplete;
+    const items = $$(el, '[role="menuitemcheckbox"]');
+    expect(items.map((i) => i.getAttribute("aria-checked"))).to.deep.equal(["true", "true"]);
+    items[0].click();
+    items[1].click();
+    await el.updateComplete;
+
+    expect($$(el, ".followup")).to.have.length(0);
+    expect($$(el, ".source-card")).to.have.length(0);
+    // The [n] chips in the text stay, as with show-sources="false".
+    expect(el.thread[1].sources).to.have.length(1);
+
+    // A new element in the same browser starts with the reader's choice.
+    const again = await mount(
+      html`<singlebase-chat allow-view-options auto-title="false"></singlebase-chat>`,
+      withSources()
+    );
+    await again.send("q");
+    await until(settled(again));
+    await again.updateComplete;
+    expect($$(again, ".followup")).to.have.length(0);
+  });
+
+  it("only offers what the page hasn't already turned off", async () => {
+    const el = await mount(
+      html`<singlebase-chat allow-view-options show-sources="false"></singlebase-chat>`,
+      withSources()
+    );
+    viewButton(el)!.click();
+    await el.updateComplete;
+    expect($$(el, '[role="menuitemcheckbox"]').map((i) => i.textContent!.trim())).to.deep.equal([
+      "Suggested questions"
+    ]);
+  });
+});
+
+describe("<singlebase-chat> sources from one document", () => {
+  // One file split into passages comes back as several numbered sources.
+  const passages = [
+    {
+      n: 1,
+      type: "attachments",
+      title: "Q3-report.pdf",
+      section: "Summary",
+      content: "Revenue grew 12%.",
+      score: 0.7
+    },
+    {
+      n: 2,
+      type: "attachments",
+      title: "Q3-report.pdf",
+      section: "Costs",
+      content: "Costs fell 3%.",
+      score: 0.9
+    },
+    { n: 3, type: "docs", title: "Pricing notes", content: "Prices are unchanged." },
+    {
+      n: 4,
+      type: "attachments",
+      title: "Q3-report.pdf",
+      section: "Outlook",
+      content: "Q4 looks flat.",
+      score: 0.5
+    }
+  ];
+  const answer = (content: string) =>
+    llmClient({
+      chat: () => ({
+        _id: "c1",
+        message: { _id: "a1", reply_to: "u1", content, sources: passages }
+      })
+    });
+  const ask = async (content: string) => {
+    const el = await mount(
+      html`<singlebase-chat mode="rag" auto-title="false"></singlebase-chat>`,
+      answer(content)
+    );
+    await el.send("q");
+    await until(settled(el));
+    await el.updateComplete;
+    return el;
+  };
+  const nums = (root: Element | null) =>
+    Array.from(root?.querySelectorAll(".num") ?? []).map((n) => n.textContent!.trim());
+
+  it("shows one card per document, with every passage number on it", async () => {
+    const el = await ask("Revenue grew [1], costs fell [2], prices held [3], Q4 is flat [4].");
+
+    // The markers in the text still point at each passage.
+    expect($$(el, ".cite").map((c) => c.textContent)).to.deep.equal(["1", "2", "3", "4"]);
+
+    const cards = $$(el, ".source-card");
+    expect(cards).to.have.length(2);
+    expect(nums(cards[0])).to.deep.equal(["1", "2", "4"]);
+    expect(cards[0].querySelector(".t")!.textContent).to.equal("Q3-report.pdf · 3 passages");
+    expect(nums(cards[1])).to.deep.equal(["3"]);
+    expect(cards[1].querySelector(".t")!.textContent).to.equal("Pricing notes");
+  });
+
+  it("counts and lists documents in the searched row, with the best score", async () => {
+    const el = await ask("Revenue grew [1].");
+    const toggle = $(el, ".retrieval-toggle")!;
+    expect(toggle.textContent).to.contain("Searched 2 sources");
+    toggle.click();
+    await el.updateComplete;
+
+    const rows = $$(el, ".retrieval-list .passage");
+    expect(rows).to.have.length(2);
+    expect(rows[0].textContent).to.contain("Q3-report.pdf · 3 passages");
+    expect(rows[0].querySelector(".score")!.textContent).to.equal("0.90");
+  });
+
+  it("opens the document once, with its cited passages and the clicked one marked", async () => {
+    const el = await ask("Revenue grew [1], costs fell [2], prices held [3].");
+    $$(el, ".cite")[1].click(); // [2]
+    await el.updateComplete;
+
+    expect($$(el, ".panel h3")).to.have.length(1);
+    expect($(el, ".panel h3")!.textContent).to.equal("Q3-report.pdf");
+    // Passage 4 wasn't cited, so it isn't listed.
+    const boxes = $$(el, ".panel .passage-box");
+    expect(boxes.map((b) => b.dataset.n)).to.deep.equal(["1", "2"]);
+    expect(boxes.map((b) => b.classList.contains("current"))).to.deep.equal([false, true]);
+    expect($(el, ".panel .panel-meta")!.textContent).to.contain("2 passages");
+
+    // The other document is offered once.
+    expect($$(el, ".panel .chip").map((c) => c.textContent!.trim())).to.deep.equal([
+      "3 · Pricing notes"
+    ]);
+    // The card for the open document is active whichever passage is showing.
+    expect($$(el, ".source-card")[0].classList.contains("active")).to.be.true;
+  });
+
+  it("groups by the document id, not the title", async () => {
+    const el = await mount(
+      html`<singlebase-chat mode="rag" auto-title="false"></singlebase-chat>`,
+      llmClient({
+        chat: () => ({
+          _id: "c1",
+          message: {
+            _id: "a1",
+            reply_to: "u1",
+            content: "See [1], [2] and [3].",
+            sources: [
+              { n: 1, type: "attachment", id: "f1", title: "notes.md", content: "A" },
+              { n: 2, type: "attachment", id: "f2", title: "notes.md", content: "B" },
+              { n: 3, type: "attachment", id: "f1", title: "notes.md", content: "C" }
+            ]
+          }
+        })
+      })
+    );
+    await el.send("q");
+    await until(settled(el));
+    await el.updateComplete;
+
+    // Two files happen to share a name: they stay two documents.
+    const cards = $$(el, ".source-card");
+    expect(cards).to.have.length(2);
+    expect(nums(cards[0])).to.deep.equal(["1", "3"]);
+    expect(nums(cards[1])).to.deep.equal(["2"]);
+  });
+
+  it("keeps separate documents separate, even in one collection", async () => {
+    const el = await mount(
+      html`<singlebase-chat mode="rag" auto-title="false"></singlebase-chat>`,
+      llmClient({
+        chat: () => ({
+          _id: "c1",
+          message: {
+            _id: "a1",
+            reply_to: "u1",
+            content: "See [1] and [2].",
+            sources: [
+              { n: 1, type: "kdb", collection: "faq", id: "d1", title: "Refunds", content: "A" },
+              { n: 2, type: "kdb", collection: "faq", id: "d2", title: "Returns", content: "B" }
+            ]
+          }
+        })
+      })
+    );
+    await el.send("q");
+    await until(settled(el));
+    await el.updateComplete;
+    expect($$(el, ".source-card")).to.have.length(2);
+  });
+});

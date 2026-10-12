@@ -3,7 +3,33 @@
 All three packages (`@singlebase/core`, `@singlebase/singlebase-sdk`,
 `@singlebase/elements`) share one version.
 
-## Unreleased
+## 0.9.0
+
+### Added
+
+- **`<singlebase-chat chat-key="…">`**: open a conversation by a key of your
+  own (unique per signed-in user). It opens the chat that has the key, or
+  creates it on the first message. Needs `key` support in the service.
+- **`prompts="auto"`**: starter questions drawn from the chat's context, stored
+  on the chat and reused on reload (`llm.prepare_chat`). Falls back to the
+  default prompts on a service without it. Adds `chat.starters` and the
+  `singlebase-chat-starters` event.
+- **`allow-view-options`**: a header menu where the reader can hide suggested
+  questions and sources. Off by default; fires `singlebase-chat-view`.
+
+### Changed
+
+- **`<singlebase-chat>` groups sources by document.** A file that matched in
+  several passages used to show as several look-alike cards. Now there's one
+  card per document with its passage numbers; the "Searched n sources" row
+  counts documents; and the source panel lists a document's cited passages
+  together. The `[n]` chips in the text are unchanged.
+- Fixed: the chat could report a browser "ResizeObserver loop" error when its
+  width changed; it now applies the new width just after the resize callback.
+- The examples have a list page: `examples/index.html`. The auth example is now
+  `auth.html` and the single-page-app one `auth-spa.html`.
+
+## 0.8.0
 
 Aligns the auth SDK and UI with the updated auth API, and turns on the chat's
 service-side features.
@@ -40,7 +66,6 @@ service-side features.
   done nothing since 0.7.0.
 
 ### Added
-
 - `auth.startOAuth()` returns the `nonce` it used, so `completeOAuth()` can
   always finish the flow.
 - SDK types: `OAuthProviderName`, `StartOAuthResult`,
