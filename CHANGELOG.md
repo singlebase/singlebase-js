@@ -3,6 +3,20 @@
 All three packages (`@singlebase/core`, `@singlebase/singlebase-sdk`,
 `@singlebase/elements`) share one version.
 
+## 0.10.0
+
+### Added
+
+- `sbc.chat` for conversations and chat management. The old `llm.*` chat
+  operations remain deprecated gateway aliases.
+
+### Changed
+
+- `<singlebase-chat>` uses `chat.*`, with the old operation names as a fallback
+  for clients without a `chat` namespace.
+- Title requests use the new `llm.generate` payload (`content`, `input`,
+  `output`) and skip generation for unauthenticated clients.
+
 ## 0.9.0
 
 ### Added

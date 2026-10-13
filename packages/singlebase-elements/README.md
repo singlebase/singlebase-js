@@ -4,7 +4,7 @@ Singlebase web components, framework-free:
 
 - `<singlebase-authui>` and friends — sign-in, sign-up, codes, OAuth and the account view
 - `<singlebase-uploader>` — pick, check and upload files straight to storage
-- `<singlebase-chat>` — an AI chat workspace on the `llm` service
+- `<singlebase-chat>` — an AI chat workspace on the `chat` service
 
 ```bash
 npm install @singlebase/elements @singlebase/singlebase-sdk

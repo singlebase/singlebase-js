@@ -315,7 +315,7 @@
       <div>
         <a class="back-link" href="./index.html" style="display:inline-block;margin-bottom:10px;font:500 12px/1.4 'Geist Mono',ui-monospace,monospace;letter-spacing:.04em;color:#61666C;text-decoration:none;">&larr; All examples</a>
         <h1>&lt;singlebase-chat&gt;</h1>
-        <p class="lede">Every option, applied live with <code>configure()</code>. Mock <code>llm</code> service — nothing leaves your machine.</p>
+        <p class="lede">Every option, applied live with <code>configure()</code>. Mock <code>chat</code> service — nothing leaves your machine.</p>
       </div>
 
       <fieldset>
@@ -434,7 +434,7 @@
     <script type="module">
       import "../packages/singlebase-elements/dist/singlebase-elements.min.js";
 
-      // ── a stand-in for SinglebaseClient().llm, same operations and shapes ──
+      // ── a stand-in for SinglebaseClient().chat, same operations and shapes ──
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const now = () => new Date().toISOString();
       const ago = (days) => new Date(Date.now() - days * 86_400_000).toISOString();
@@ -553,18 +553,28 @@
       let currentMode = "chat";
 
       const mockClient = {
+        isAuthenticated: () => true,
         llm: {
+          async call(method, p = {}) {
+            await wait(250);
+            if (method === "generate") {
+              return { result: '"' + p.content.split("\n")[0].replace(/^user:\s*/, "").slice(0, 28) + '"' };
+            }
+            return {};
+          }
+        },
+        chat: {
           async call(method, p = {}, options = {}) {
-            await wait(method === "chat" ? 1400 : 250);
+            await wait(method === "send" ? 1400 : 250);
             if (options.signal?.aborted) throw new Error("ABORTED");
-            // A chat is found by its id, or by its key (get_chat and prepare_chat).
+            // A chat is found by its id, or by its key (chat.get and chat.prepare).
             const byKey = p.key && !p._id ? store.chats.find((c) => c.key === p.key) : null;
             const chat = store.chats.find((c) => c._id === p._id) ?? byKey;
             switch (method) {
-              case "list_chats":
+              case "list":
                 // Prepared chats nobody has written in stay out of the list.
                 return { items: store.chats.filter((c) => !c.draft).map(summary) };
-              case "prepare_chat": {
+              case "prepare": {
                 let c = chat;
                 if (!c) {
                   c = { _id: id(), key: p.key ?? null, title: null, bookmarked: false, draft: true, messages: [], attachments: [] };
@@ -578,10 +588,10 @@
                 }
                 return { ...summary(c), messages: c.messages, attachments: c.attachments ?? [], starters: c.starters ?? [] };
               }
-              case "get_chat":
+              case "get":
                 if (!chat) throw Object.assign(new Error("NOT_FOUND"), { details: { status: 404 } });
                 return { ...summary(chat), messages: chat.messages, attachments: chat.attachments ?? [] };
-              case "chat": {
+              case "send": {
                 const saved = chat?.attachments ?? [];
                 if (p.mode === "kb" && !p.retrieval?.length && !p.attachments?.length && !saved.length) {
                   throw Object.assign(new Error("KB_SOURCE_REQUIRED"), { code: "KB_SOURCE_REQUIRED", status: 422 });
@@ -615,23 +625,21 @@
                   ...(attachments.length ? { attachments } : {})
                 };
               }
-              case "remove_chat_attachment":
+              case "remove_attachment":
                 if (chat) chat.attachments = (chat.attachments ?? []).filter((a) => a._id !== p.attachment_id);
                 return { _id: p.attachment_id, chat_id: p._id, deleted: true };
-              case "generate":
-                return { result: '"' + p.user_input.split("\n")[0].replace(/^user:\s*/, "").slice(0, 28) + '"' };
-              case "update_chat":
-              case "bookmark_chat":
+              case "update":
+              case "bookmark":
                 Object.assign(chat ?? {}, "title" in p ? { title: p.title } : {}, "bookmarked" in p ? { bookmarked: p.bookmarked } : {});
                 return chat ? summary(chat) : {};
-              case "delete_chat":
+              case "delete":
                 store.chats = store.chats.filter((c) => c._id !== p._id);
                 return {};
-              case "bookmark_chat_message":
-              case "delete_chat_message": {
+              case "bookmark_message":
+              case "delete_message": {
                 const m = chat?.messages.find((x) => x._id === p.message_id);
-                if (m && method === "bookmark_chat_message") m.bookmarked = p.bookmarked;
-                if (m && method === "delete_chat_message") chat.messages = chat.messages.filter((x) => x !== m);
+                if (m && method === "bookmark_message") m.bookmarked = p.bookmarked;
+                if (m && method === "delete_message") chat.messages = chat.messages.filter((x) => x !== m);
                 return {};
               }
               default:

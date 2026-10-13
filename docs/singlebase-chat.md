@@ -1,6 +1,6 @@
 # Singlebase Chat
 
-`<singlebase-chat>` is an AI chat workspace backed by the `llm` service: a
+`<singlebase-chat>` is an AI chat workspace backed by the `chat` service: a
 chat list, a conversation, a composer, and cited sources. Conversations are
 saved on the server and scoped to the signed-in user.
 
@@ -157,19 +157,19 @@ title, when there's none.
 
 ## Conversations
 
-Each turn is one `llm.chat`. The first turn has no `_id`; the reply's `_id` is
+Each turn is one `chat.send`. The first turn has no `_id`; the reply's `_id` is
 kept, and every later turn sends it. Everything else stays out of the
 conversation:
 
 | Feature | How |
 | --- | --- |
-| Chat list | `llm.list_chats`, grouped Bookmarked / Today / Yesterday / Previous 7 days / Older, with search. Opening or using a chat doesn't reorder it; a new chat appears on top |
-| Open a chat | `llm.get_chat` (system messages are hidden) |
-| Title | The first message until the reply lands, then 3–6 words from `llm.generate`, saved with `llm.update_chat`. `auto-title="false"` keeps the first message |
+| Chat list | `chat.list`, grouped Bookmarked / Today / Yesterday / Previous 7 days / Older, with search. Opening or using a chat doesn't reorder it; a new chat appears on top |
+| Open a chat | `chat.get` (system messages are hidden) |
+| Title | The first message until the reply lands, then 3–6 words from `llm.generate`, saved with `chat.update`. Anonymous visitors keep the first message; title generation needs a signed-in user or an admin caller. `auto-title="false"` keeps the first message |
 | Rename | Click the title, or the pencil on a list row. A renamed chat is never retitled |
 | Follow-ups | The model ends each reply with `FOLLOWUPS:`; the chat strips it and shows up to three under the latest reply. `followups="false"` stops asking for them; `show-followups="false"` hides the section |
-| Bookmarks | Chats (`llm.bookmark_chat`, pinned in the list) and messages (`llm.bookmark_chat_message`) |
-| Delete | Chats (`llm.delete_chat`) and messages (`llm.delete_chat_message`), each with a 5-second **Undo**. The server call waits until the undo window closes |
+| Bookmarks | Chats (`chat.bookmark`, pinned in the list) and messages (`chat.bookmark_message`) |
+| Delete | Chats (`chat.delete`) and messages (`chat.delete_message`), each with a 5-second **Undo**. The server call waits until the undo window closes |
 | Regenerate | Deletes the last question and reply, then asks again |
 | Edit and resend | Deletes that message and everything after it, then sends the new text |
 | Stop | Cancels the request, or stops revealing the reply |
@@ -202,7 +202,7 @@ By default the files are sent once as `attachments` (`{ type: "content",
 content, name, mime, size, save_attachment }`), and the service keeps them on
 the chat and uses them on later turns. They show above the composer marked
 **In this chat**, come back when the chat is reopened, and × removes one
-(`llm.remove_chat_attachment`). A file the service couldn't read is named in a
+(`chat.remove_attachment`). A file the service couldn't read is named in a
 notice. `save-attachments="false"` sends them for that message only.
 
 **One message only** with `attachments-mode="retrieval"`: files go as that
@@ -326,7 +326,7 @@ attachments) and suggest opening questions:
 ```
 
 - **When:** before the first message, the chat is prepared with its context
-  (`llm.prepare_chat`). The cards show as placeholders until the questions
+  (`chat.prepare`). The cards show as placeholders until the questions
   arrive.
 - **Stored:** the questions are kept on the chat, so a reload shows the same
   ones without another model call. They're made again only when the context
@@ -410,7 +410,7 @@ option, event or method, so extensions are plain page code.
 | Restyle it | `--sb-*` tokens, `radius`, `theme`, `::part(…)` |
 
 **`beforeSend(payload, context)`** runs before every message goes to
-`llm.chat`, and may be async. Return the payload, changed or not, or a new
+`chat.send`, and may be async. Return the payload, changed or not, or a new
 object; return `false` to cancel, which sends nothing and puts the text back in
 the composer. Anything else is treated as a mistake: the message isn't sent and
 an error shows. The original is never sent in its place, so a hook that strips
@@ -447,27 +447,31 @@ streaming, so keep it quick. Copy and export still use the original text.
 
 **Wrap the client** to change any request, not only messages (loading the
 list, renaming, deleting…). The chat only calls
-`client.llm.call(method, payload)`, so a small wrapper can add context, log, or
+`client.chat.call(method, payload)` (and `client.llm.call` for titles), so a small wrapper can add context, log, or
 route through your own backend:
 
 ```js
 const sbc = SinglebaseClient();
 
 chat.client = {
-  llm: {
+  llm: sbc.llm,
+  isAuthenticated: () => sbc.isAuthenticated(),
+  chat: {
     call(method, payload, options) {
-      if (method === "chat") {
+      if (method === "send") {
         // Ground every turn in whatever the user is looking at right now.
         payload = {
           ...payload,
           retrieval: [...(payload.retrieval ?? []), { source: "json", data: currentPageContext() }]
         };
       }
-      return sbc.llm.call(method, payload, options);
+      return sbc.chat.call(method, payload, options);
     }
   }
 };
 ```
+
+Clients without `chat` still work through the deprecated `llm` chat names.
 
 **Render a custom block** from your own components:
 
@@ -600,24 +604,24 @@ relevance bars; `--sb-chat-z` sets the launcher's stacking order. The parts are
 
 ### Without the element
 
-It's all `sbc.llm.*`. See [LLM in the SDK guide](./sdk.md#sbcllm--language-models)
+Chat operations use `sbc.chat.*`. See [Chat in the SDK guide](./sdk.md#sbcchat--chat)
 for the operations.
 
 ---
 
 ## Service support
 
-The chat relies on these `llm` service features:
+The chat relies on these `chat` service features:
 
 - **Sources** come back numbered and normalized (`n`, `section`, `score`…), and
   the chat uses them as they are.
 - **`mode`** is applied by the service: `kb` with no knowledge source is
   refused with `KB_SOURCE_REQUIRED`.
 - **Docsets** are resolved by the API from the console-managed definitions.
-- **Attachments** are kept on the chat, listed in `llm.get_chat`, and removed
-  with `llm.remove_chat_attachment`.
+- **Attachments** are kept on the chat, listed in `chat.get`, and removed
+  with `chat.remove_attachment`.
 - **Chat keys and starter questions** (`chat-key`, `prompts="auto"`) need
-  `key` on `llm.chat` / `llm.get_chat` and the `llm.prepare_chat` operation.
+  `key` on `chat.send` / `chat.get` and the `chat.prepare` operation.
   On a service without them, the chat still works: `prompts="auto"` shows the
   default prompts.
 - **Retrieval** entries use `source`; web keys may only use `docset`, `docs`,

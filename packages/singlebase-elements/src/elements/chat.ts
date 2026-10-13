@@ -41,18 +41,47 @@ export type ChatExportFormat = "md" | "txt" | "json" | "copy";
 /** `auto` docks when there's room; `none` removes the list and its toggle. */
 export type ChatSidebar = "auto" | "open" | "closed" | "none";
 
-/** What the chat needs from a client: `llm.call`, and nothing else. */
+/** Chat operations, with `llm.call` for titles and older clients. */
 export type ChatClient = {
-  llm: {
-    call<T = unknown>(
-      method: string,
-      payload?: unknown,
-      options?: { signal?: AbortSignal }
-    ): Promise<T>;
-  };
+  chat?: ChatService;
+  llm: ChatService;
+  isAuthenticated?(): boolean;
 };
 
-/** A row of `llm.list_chats`. */
+type ChatService = {
+  call<T = unknown>(
+    method: string,
+    payload?: unknown,
+    options?: { signal?: AbortSignal }
+  ): Promise<T>;
+};
+
+// Older SDK clients still use the gateway's deprecated llm aliases.
+const legacyChatMethods: Record<string, string> = {
+  send: "chat",
+  ask: "ask",
+  prepare: "prepare_chat",
+  list: "list_chats",
+  get: "get_chat",
+  update: "update_chat",
+  bookmark: "bookmark_chat",
+  delete: "delete_chat",
+  bookmark_message: "bookmark_chat_message",
+  delete_message: "delete_chat_message",
+  remove_attachment: "remove_chat_attachment"
+};
+
+function resolveChatService(client: ChatClient | null): ChatService | undefined {
+  if (!client) return undefined;
+  if (client.chat) return client.chat;
+  const service = client.llm;
+  return {
+    call: (method, payload, options) =>
+      service.call(legacyChatMethods[method] ?? method, payload, options)
+  };
+}
+
+/** A row of `chat.list`. */
 export interface ChatSummary {
   _id: string;
   title: string | null;
@@ -600,15 +629,15 @@ interface Toast {
 }
 
 /**
- * An AI chat workspace backed by the `llm.*` service.
+ * An AI chat workspace backed by the `chat.*` service.
  *
  *   <singlebase-chat></singlebase-chat>
  *   <singlebase-chat embed="inline" mode="rag" retrieval='[{"type":"kdb","namespace":"docs"}]'></singlebase-chat>
  *   <singlebase-chat embed="launcher" greeting-bubble unread-badge></singlebase-chat>
  *
  * Conversations live on the server, scoped to the signed-in user: the list
- * comes from `llm.list_chats`, a thread from `llm.get_chat`, and each turn is
- * one `llm.chat`. Titles and follow-up questions never add turns to the
+ * comes from `chat.list`, a thread from `chat.get`, and each turn is
+ * one `chat.send`. Titles and follow-up questions never add turns to the
  * conversation — titles come from `llm.generate`, follow-ups from the reply.
  */
 @customElement("singlebase-chat")
@@ -646,7 +675,7 @@ export class SinglebaseChat extends LitElement {
   @property({ attribute: false }) accessor renderers: Record<string, ChatBlockRenderer> = {};
 
   /**
-   * Preflight for every message: gets the `llm.chat` payload, returns it
+   * Preflight for every message: gets the `chat.send` payload, returns it
    * (changed or not), or `false` to cancel. May be async.
    */
   @property({ attribute: false }) accessor beforeSend: ChatBeforeSend | null = null;
@@ -1136,9 +1165,12 @@ export class SinglebaseChat extends LitElement {
     this.pendingChatId = "";
     this.loadingThread = true;
     try {
-      const data = await client.llm.call<ChatSummary & { messages?: any[] }>("get_chat", {
-        _id: id
-      });
+      const data = await resolveChatService(client)!.call<ChatSummary & { messages?: any[] }>(
+        "get",
+        {
+          _id: id
+        }
+      );
       if (run !== this.run) return;
       this.showChat(data);
       this.upsertChat({ ...summary, ...data, _id: id } as ChatSummary);
@@ -1175,7 +1207,7 @@ export class SinglebaseChat extends LitElement {
     });
   }
 
-  /** Puts a chat from `llm.get_chat` (or `llm.prepare_chat`) on screen. */
+  /** Puts a chat from `chat.get` (or `chat.prepare`) on screen. */
   private showChat(data: (ChatSummary & { messages?: any[] }) | null | undefined): void {
     this.chatTitle = data?.title ?? "";
     this.bookmarked = !!data?.bookmarked;
@@ -1262,13 +1294,13 @@ export class SinglebaseChat extends LitElement {
         if (Object.keys(this.metadata ?? {}).length) payload.metadata = this.metadata;
         if (retrieval.length) payload.retrieval = retrieval;
         try {
-          data = await client.llm.call("prepare_chat", payload);
+          data = await resolveChatService(client)!.call("prepare", payload);
         } catch (error) {
-          // A service without prepare_chat: the key can still open its chat.
+          // A service without chat.prepare: the key can still open its chat.
           if (!key) throw error;
         }
       }
-      if (!data?._id && key) data = await client.llm.call("get_chat", { key });
+      if (!data?._id && key) data = await resolveChatService(client)!.call("get", { key });
       if (sync !== this.syncRun || this.msgs.length || this.busy) return;
 
       if (data?._id) {
@@ -1585,7 +1617,9 @@ export class SinglebaseChat extends LitElement {
     }
 
     try {
-      const data = await client.llm.call<any>("chat", payload, { signal: controller.signal });
+      const data = await resolveChatService(client)!.call<any>("send", payload, {
+        signal: controller.signal
+      });
       const chatId: string | null = data?._id || data?.chat_id || this.activeId;
 
       // A new chat exists now even if the user moved on; keep it in the list.
@@ -1720,17 +1754,17 @@ export class SinglebaseChat extends LitElement {
 
   private async retitle(chatId: string, question: string, answer: string) {
     const client = this.resolvedClient;
-    if (!client || this.renamed.has(chatId)) return;
+    if (!client || this.renamed.has(chatId) || client.isAuthenticated?.() === false) return;
     try {
       const data = await client.llm.call<{ result?: unknown }>("generate", {
-        user_input: `user: ${question}\nassistant: ${answer.slice(0, 1500)}`,
-        custom_instructions:
+        content: `user: ${question}\nassistant: ${answer.slice(0, 1500)}`,
+        input:
           "Write a concise title (3–6 words, sentence case, no quotes, no trailing punctuation) for this conversation.",
-        format: "text"
+        output: "text"
       });
       const title = cleanTitle(data?.result);
       if (!title || this.renamed.has(chatId)) return;
-      await client.llm.call("update_chat", { _id: chatId, title });
+      await resolveChatService(client)!.call("update", { _id: chatId, title });
       this.applyTitle(chatId, title, true);
     } catch {
       // Cosmetic: the provisional title stays.
@@ -1766,7 +1800,7 @@ export class SinglebaseChat extends LitElement {
     this.renamed.add(chatId);
     this.applyTitle(chatId, title, false);
     try {
-      await this.resolvedClient?.llm.call("update_chat", { _id: chatId, title });
+      await resolveChatService(this.resolvedClient)?.call("update", { _id: chatId, title });
     } catch {
       this.applyTitle(chatId, previous ?? "", false);
       this.showToast(this.msg.errGeneric);
@@ -1799,7 +1833,9 @@ export class SinglebaseChat extends LitElement {
     if (!client) return;
     this.listState = "loading";
     try {
-      const data = await client.llm.call<{ items?: ChatSummary[] }>("list_chats", { limit: 100 });
+      const data = await resolveChatService(client)!.call<{ items?: ChatSummary[] }>("list", {
+        limit: 100
+      });
       this.chatList = [...(data?.items ?? [])];
       this.listState = "ready";
     } catch {
@@ -1848,7 +1884,9 @@ export class SinglebaseChat extends LitElement {
     if (!client || !chatId) return;
     for (const id of ids) {
       if (!id) continue;
-      await client.llm.call("delete_chat_message", { _id: chatId, message_id: id }).catch(() => {});
+      await resolveChatService(client)!
+        .call("delete_message", { _id: chatId, message_id: id })
+        .catch(() => {});
     }
   }
 
@@ -1908,7 +1946,7 @@ export class SinglebaseChat extends LitElement {
     const before = this.savedFiles;
     this.savedFiles = before.filter((f) => f !== file);
     try {
-      await this.resolvedClient?.llm.call("remove_chat_attachment", {
+      await resolveChatService(this.resolvedClient)?.call("remove_attachment", {
         _id: chatId,
         attachment_id: file.id
       });
@@ -1934,7 +1972,7 @@ export class SinglebaseChat extends LitElement {
     this.showToast(m.bookmarked ? this.msg.messageBookmarked : this.msg.bookmarkRemoved);
     this.emit("singlebase-chat-bookmark", { chatId, messageId: m.id, bookmarked: m.bookmarked });
     try {
-      await this.resolvedClient?.llm.call("bookmark_chat_message", {
+      await resolveChatService(this.resolvedClient)?.call("bookmark_message", {
         _id: chatId,
         message_id: m.id,
         bookmarked: m.bookmarked
@@ -1961,7 +1999,10 @@ export class SinglebaseChat extends LitElement {
     this.showToast(next ? this.msg.chatBookmarked : this.msg.chatUnbookmarked);
     this.emit("singlebase-chat-bookmark", { chatId, bookmarked: next });
     try {
-      await this.resolvedClient?.llm.call("bookmark_chat", { _id: chatId, bookmarked: next });
+      await resolveChatService(this.resolvedClient)?.call("bookmark", {
+        _id: chatId,
+        bookmarked: next
+      });
     } catch {
       apply(current);
       this.showToast(this.msg.errGeneric);
@@ -1985,8 +2026,8 @@ export class SinglebaseChat extends LitElement {
       commit: () => {
         this.emit("singlebase-chat-message-delete", { chatId, messageId: m.id });
         if (chatId && m.id) {
-          void this.resolvedClient?.llm
-            .call("delete_chat_message", { _id: chatId, message_id: m.id })
+          void resolveChatService(this.resolvedClient)
+            ?.call("delete_message", { _id: chatId, message_id: m.id })
             .catch(() => {});
         }
       }
@@ -2021,7 +2062,9 @@ export class SinglebaseChat extends LitElement {
       },
       commit: () => {
         this.emit("singlebase-chat-delete", { chatId });
-        void this.resolvedClient?.llm.call("delete_chat", { _id: chatId }).catch(() => {});
+        void resolveChatService(this.resolvedClient)
+          ?.call("delete", { _id: chatId })
+          .catch(() => {});
       }
     });
   }

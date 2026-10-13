@@ -236,7 +236,7 @@
   document.getElementById("btn-data").onclick = () =>
     run("data.query", () => sbc.data.query({ collection: "notes", limit: 10 }));
   document.getElementById("btn-llm").onclick = () =>
-    run("llm.summarize", () => sbc.llm.summarize({ text: "Ada Lovelace wrote the first program." }));
+    run("llm.summarize", () => sbc.llm.summarize({ content: "Ada Lovelace wrote the first program." }));
   document.getElementById("btn-dispatch").onclick = () =>
     run("dispatch", () =>
       sbc.dispatch({

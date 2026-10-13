@@ -69,7 +69,7 @@ const sbc = SinglebaseClient({ apiKey: "wk_YOUR_WEB_KEY" });
 
 await sbc.auth.signIn({ email, password });
 const notes = await sbc.data.query({ collection: "notes", limit: 10 });
-const answer = await sbc.llm.ask({ message: "Summarize my notes" });
+const answer = await sbc.chat.ask({ message: "Summarize my notes" });
 ```
 
 The signed-in user's token is attached to every call, and refreshed when it

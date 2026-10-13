@@ -56,7 +56,7 @@ SDK release:
 
 ```js
 await sbc.data.query({ collection: "notes", limit: 10 });  // → data.query
-await sbc.llm.summarize({ text });                          // → llm.summarize
+await sbc.llm.summarize({ content: text });                          // → llm.summarize
 await sbc.service("search").query({ q: "ada" });            // any namespace
 ```
 
@@ -216,36 +216,67 @@ the [uploader guide](./singlebase-uploader.md).
 
 ### `sbc.llm` — language models
 
-Generation, conversation and embeddings. The project and user scope come from
-the API, not the payload.
+Generation and embeddings require a signed-in user or an admin caller. The
+project and user scope come from the API, not the payload.
 
 | Operation | Does | Required payload |
 | --- | --- | --- |
-| `llm.generate` | General generation | — |
-| `llm.write` | Content generation | — |
-| `llm.translate` | Translation | — |
-| `llm.summarize` | Summarization | — |
-| `llm.categorize` | Classification | — |
-| `llm.extract` | Entity extraction | — |
-| `llm.analyze` | Sentiment analysis | — |
-| `llm.chat` | A persisted conversation turn | `message` |
-| `llm.ask` | A one-off conversational answer | `message` |
+| `llm.generate` | General generation | `content` or `input` |
+| `llm.write` | Content generation | `content` or `input` |
+| `llm.translate` | Translation | `content` or `input` |
+| `llm.summarize` | Summarization | `content` or `input` |
+| `llm.categorize` | Classification | `content` or `input` |
+| `llm.extract` | Entity extraction | `content` or `input` |
+| `llm.analyze` | Sentiment analysis | `content` or `input` |
 | `llm.embed` | Embeddings | `documents` |
-| `llm.list_chats` | The user's conversations | — |
-| `llm.get_chat` | One conversation with its messages | `_id` or `key` |
-| `llm.update_chat` | Rename, bookmark, or set the `key` | `_id` |
-| `llm.bookmark_chat` | Bookmark a conversation | `_id`, `bookmarked` |
-| `llm.delete_chat` | Delete a conversation | `_id` |
-| `llm.bookmark_chat_message` | Bookmark one message | `_id`, `message_id`, `bookmarked` |
-| `llm.delete_chat_message` | Delete one message | `_id`, `message_id` |
-| `llm.prepare_chat` | Set a chat's context before its first message and get stored starter questions | — |
+
+Generation accepts these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `content` | Material to work on: a string, object or list |
+| `input` | The request; at least `content` or `input` is required |
+| `output` | Answer shape: `text`, `markdown` or `json` |
+| `json_schema` | Schema for JSON output |
+| `model` | Model to use |
+| `prompt_template` | Built-in template name; `generate` only |
+| `system` | System instruction; `generate` only |
+
+`user_input` and `format` are still accepted as aliases. `variables`,
+`custom_instructions`, `prompt_name`, `prompt_md`, `params` and `options`
+are ignored in generation payloads.
 
 ```js
-const answer = await sbc.llm.ask({ message: "What changed in Q3?" });
+await sbc.llm.summarize({ content: text });
+await sbc.llm.generate({ content: notes, input: "Write a title", output: "text" });
+```
+
+### `sbc.chat` — Chat
+
+Chat does not require a signed-in user. Use `sbc.chat.*` or the explicit
+`sbc.chat.call("get", { _id })` form. The old `llm.*` chat names are deprecated
+aliases; payloads and responses are identical.
+
+| Deprecated operation | Chat operation | Purpose / payload |
+| --- | --- | --- |
+| `llm.chat` | `chat.send` | Persisted turn: `message` |
+| `llm.ask` | `chat.ask` | One-off answer: `message` |
+| `llm.prepare_chat` | `chat.prepare` | Prepare context and stored starters |
+| `llm.list_chats` | `chat.list` | List conversations; optional `limit` |
+| `llm.get_chat` | `chat.get` | Get messages: `_id` or `key` |
+| `llm.update_chat` | `chat.update` | Rename, bookmark or set key: `_id` |
+| `llm.bookmark_chat` | `chat.bookmark` | Bookmark chat: `_id`, `bookmarked` |
+| `llm.delete_chat` | `chat.delete` | Delete chat: `_id` |
+| `llm.bookmark_chat_message` | `chat.bookmark_message` | Bookmark message: `_id`, `message_id`, `bookmarked` |
+| `llm.delete_chat_message` | `chat.delete_message` | Delete message: `_id`, `message_id` |
+| `llm.remove_chat_attachment` | `chat.remove_attachment` | Remove attachment: `_id`, `attachment_id` |
+
+```js
+const answer = await sbc.chat.ask({ message: "What changed in Q3?" });
 
 // A conversation: omit _id on the first turn, then send back the one you get.
-let turn = await sbc.llm.chat({ message: "Plan a launch", format: "markdown" });
-turn = await sbc.llm.chat({ _id: turn._id, message: "Make it shorter" });
+let turn = await sbc.chat.send({ message: "Plan a launch", format: "markdown" });
+turn = await sbc.chat.send({ _id: turn._id, message: "Make it shorter" });
 ```
 
 A chat can also carry a `key` of your own, unique per signed-in user, so you
@@ -253,11 +284,11 @@ don't have to store its `_id`:
 
 ```js
 // The first call creates the chat under the key; later calls continue it.
-await sbc.llm.chat({ key: "order-4411", message: "Where is it?" });
-const chat = await sbc.llm.get_chat({ key: "order-4411" });
+await sbc.chat.send({ key: "order-4411", message: "Where is it?" });
+const chat = await sbc.chat.get({ key: "order-4411" });
 
 // Give a chat its context up front and get starter questions, kept on the chat.
-const prepared = await sbc.llm.prepare_chat({
+const prepared = await sbc.chat.prepare({
   key: "order-4411",
   retrieval: [{ source: "json", data: order }],
   starters: true
@@ -265,8 +296,8 @@ const prepared = await sbc.llm.prepare_chat({
 prepared.starters; // ["When will it arrive?", …]
 ```
 
-Keys and `llm.prepare_chat` need a service version that supports them.
+Keys and `chat.prepare` need a service version that supports them.
 
-`llm.chat` and `llm.ask` take a `retrieval` array to ground one turn in your
+`chat.send` and `chat.ask` take a `retrieval` array to ground one turn in your
 data: `kdb`, `vector`, `docs`, `json`, `csv`, `data`, `generate` or `s3`
 sources. For a ready-made chat UI, see the [chat guide](./singlebase-chat.md).

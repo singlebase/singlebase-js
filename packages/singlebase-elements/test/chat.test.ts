@@ -3,17 +3,17 @@ import "../src/elements/chat.js";
 import "../src/elements/uploader.js";
 import type { SinglebaseChat } from "../src/elements/chat.js";
 
-type Call = { method: string; payload: any };
+type Call = { service: string; method: string; payload: any };
 
 /**
- * An `llm` service that records every call. `handlers` overrides a method;
+ * Chat and generation services that record every call. `handlers` overrides a method;
  * a handler that throws becomes a rejected call.
  */
-function llmClient(handlers: Record<string, (payload: any, n: number) => any> = {}) {
+function chatClient(handlers: Record<string, (payload: any, n: number) => any> = {}) {
   const calls: Call[] = [];
   let turns = 0;
   const defaults: Record<string, (payload: any) => any> = {
-    chat: (payload) => {
+    send: (payload) => {
       turns += 1;
       return {
         _id: payload._id ?? "c1",
@@ -28,18 +28,23 @@ function llmClient(handlers: Record<string, (payload: any, n: number) => any> = 
         }
       };
     },
-    list_chats: () => ({ items: [] }),
+    list: () => ({ items: [] }),
     generate: () => ({ result: '"A tidy title."' })
   };
+  const service = (namespace: string) => ({
+    async call(method: string, payload: any = {}) {
+      calls.push({ service: namespace, method, payload });
+      // A chat operation must never be sent to the generation service.
+      expect(namespace).to.equal(method === "generate" ? "llm" : "chat");
+      const handler = handlers[method] ?? defaults[method];
+      return handler ? handler(payload, turns) : {};
+    }
+  });
   return {
     calls,
-    llm: {
-      async call(method: string, payload: any = {}) {
-        calls.push({ method, payload });
-        const handler = handlers[method] ?? defaults[method];
-        return handler ? handler(payload, turns) : {};
-      }
-    }
+    chat: service("chat"),
+    llm: service("llm"),
+    isAuthenticated: () => true
   };
 }
 
@@ -69,13 +74,13 @@ const settled = (el: SinglebaseChat) => () => {
 
 describe("<singlebase-chat> conversation", () => {
   it("creates the chat on the first message, then continues it with _id", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
 
     await el.send("How do refresh tokens work?");
     await until(settled(el));
 
-    const first = client.calls.find((c) => c.method === "chat")!;
+    const first = client.calls.find((c) => c.method === "send")!;
     expect(first.payload._id).to.equal(undefined);
     expect(first.payload.title).to.equal("How do refresh tokens work?");
     expect(first.payload.format).to.equal("markdown");
@@ -88,14 +93,14 @@ describe("<singlebase-chat> conversation", () => {
 
     await el.send("And rotation?");
     await until(() => el.thread.length === 4 && settled(el)());
-    const second = client.calls.filter((c) => c.method === "chat")[1];
+    const second = client.calls.filter((c) => c.method === "send")[1];
     expect(second.payload._id).to.equal("c1");
     expect(second.payload.system_message).to.equal(undefined);
     expect(second.payload.title).to.equal(undefined);
   });
 
   it("renders the reply as markup-free blocks and shows follow-ups for the latest reply", async () => {
-    const el = await mount(html`<singlebase-chat></singlebase-chat>`, llmClient());
+    const el = await mount(html`<singlebase-chat></singlebase-chat>`, chatClient());
     await el.send("Hi");
     await until(settled(el));
     await el.updateComplete;
@@ -105,28 +110,64 @@ describe("<singlebase-chat> conversation", () => {
     expect(followups).to.deep.equal(["First?", "Second?", "Third?"]);
   });
 
-  it("retitles a new chat with llm.generate and saves it with llm.update_chat", async () => {
-    const client = llmClient();
+  it("retitles a new chat with llm.generate and saves it with chat.update", async () => {
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
     const titles: any[] = [];
     el.addEventListener("singlebase-chat-title", (e) => titles.push((e as CustomEvent).detail));
 
     await el.send("Plan a budget");
-    await until(() => client.calls.some((c) => c.method === "update_chat"));
+    await until(() => client.calls.some((c) => c.method === "update"));
     await el.updateComplete;
 
+    const generate = client.calls.find((c) => c.method === "generate")!;
+    expect(generate.service).to.equal("llm");
+    expect(generate.payload).to.deep.equal({
+      content: "user: Plan a budget\nassistant: Hello **there**.",
+      input:
+        "Write a concise title (3–6 words, sentence case, no quotes, no trailing punctuation) for this conversation.",
+      output: "text"
+    });
+
     // Helpers never add turns to the conversation.
-    expect(client.calls.filter((c) => c.method === "chat")).to.have.length(1);
-    const update = client.calls.find((c) => c.method === "update_chat")!;
+    expect(client.calls.filter((c) => c.method === "send")).to.have.length(1);
+    const update = client.calls.find((c) => c.method === "update")!;
     expect(update.payload).to.deep.equal({ _id: "c1", title: "A tidy title" });
     expect($(el, ".title")!.textContent!.trim()).to.equal("A tidy title");
     expect(titles[0]).to.deep.equal({ chatId: "c1", title: "A tidy title", auto: true });
   });
 
+  it("keeps the provisional title without requesting one when signed out", async () => {
+    const client = chatClient();
+    client.isAuthenticated = () => false;
+    const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
+    await el.send("Plan a budget");
+    await until(settled(el));
+    await aTimeout(0);
+    await el.updateComplete;
+    expect(client.calls.filter((c) => c.service === "llm")).to.have.length(0);
+    expect($(el, ".title")!.textContent!.trim()).to.equal("Plan a budget");
+  });
+
+  it("keeps the provisional title when title generation fails", async () => {
+    const client = chatClient({
+      generate: () => {
+        throw new Error("AUTHENTICATION_REQUIRED");
+      }
+    });
+    const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
+    await el.send("Plan a budget");
+    await until(() => client.calls.some((c) => c.method === "generate"));
+    await aTimeout(0);
+    await el.updateComplete;
+    expect(client.calls.some((c) => c.method === "update")).to.equal(false);
+    expect($(el, ".title")!.textContent!.trim()).to.equal("Plan a budget");
+  });
+
   it("drops a stale chat id on NOT_FOUND and offers a retry", async () => {
     let fail = false;
-    const client = llmClient({
-      chat: (payload, n) => {
+    const client = chatClient({
+      send: (payload, n) => {
         if (fail) throw Object.assign(new Error("NOT_FOUND"), { details: { status: 404 } });
         return {
           _id: payload._id ?? "c1",
@@ -153,7 +194,7 @@ describe("<singlebase-chat> conversation", () => {
     fail = false;
     ($(el, ".error-card button") as HTMLButtonElement).click();
     await until(() => el.thread.length === 4 && settled(el)());
-    const retried = client.calls.filter((c) => c.method === "chat").at(-1)!;
+    const retried = client.calls.filter((c) => c.method === "send").at(-1)!;
     expect(retried.payload.message).to.equal("two");
     expect(retried.payload._id).to.equal(undefined);
   });
@@ -161,7 +202,7 @@ describe("<singlebase-chat> conversation", () => {
   it("stops waiting on a reply", async () => {
     const el = await mount(
       html`<singlebase-chat></singlebase-chat>`,
-      llmClient({ chat: () => new Promise(() => {}) })
+      chatClient({ send: () => new Promise(() => {}) })
     );
     void el.send("slow");
     await el.updateComplete;
@@ -177,7 +218,7 @@ describe("<singlebase-chat> conversation", () => {
   });
 
   it("regenerates by deleting the last exchange and asking again", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
     await el.send("Question");
     await until(settled(el));
@@ -185,12 +226,10 @@ describe("<singlebase-chat> conversation", () => {
 
     ($(el, 'button[aria-label="Regenerate"]') as HTMLButtonElement).click();
     await until(
-      () => client.calls.filter((c) => c.method === "chat").length === 2 && settled(el)()
+      () => client.calls.filter((c) => c.method === "send").length === 2 && settled(el)()
     );
 
-    const deletes = client.calls
-      .filter((c) => c.method === "delete_chat_message")
-      .map((c) => c.payload);
+    const deletes = client.calls.filter((c) => c.method === "delete_message").map((c) => c.payload);
     expect(deletes).to.deep.equal([
       { _id: "c1", message_id: "u1" },
       { _id: "c1", message_id: "a1" }
@@ -212,8 +251,8 @@ describe("<singlebase-chat> sources", () => {
   ];
 
   it("turns [n] into chips, drops unknown numbers and opens the source panel", async () => {
-    const client = llmClient({
-      chat: () => ({
+    const client = chatClient({
+      send: () => ({
         _id: "c1",
         title: "t",
         message: {
@@ -245,7 +284,7 @@ describe("<singlebase-chat> sources", () => {
   });
 
   it("sends the retrieval attribute with every turn", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(
       html`<singlebase-chat
         mode="rag"
@@ -256,13 +295,13 @@ describe("<singlebase-chat> sources", () => {
     );
     await el.send("q");
     await until(settled(el));
-    expect(client.calls.find((c) => c.method === "chat")!.payload.retrieval).to.deep.equal([
+    expect(client.calls.find((c) => c.method === "send")!.payload.retrieval).to.deep.equal([
       { type: "kdb", namespace: "docs" }
     ]);
   });
 
   it("attaches text files as retrieval for that turn only", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(
       html`<singlebase-chat attachments-mode="retrieval" auto-title="false"></singlebase-chat>`,
       client
@@ -277,7 +316,7 @@ describe("<singlebase-chat> sources", () => {
 
     await el.send("Use these");
     await until(settled(el));
-    const payload = client.calls.find((c) => c.method === "chat")!.payload;
+    const payload = client.calls.find((c) => c.method === "send")!.payload;
     expect(payload.retrieval).to.deep.equal([
       { source: "csv", data: "a,b\n1,2" },
       { source: "docs", payload: { documents: [{ title: "notes.md", content: "# Notes\nhello" }] } }
@@ -286,18 +325,18 @@ describe("<singlebase-chat> sources", () => {
 
     await el.send("Next");
     await until(() => el.thread.length === 4 && settled(el)());
-    expect(client.calls.filter((c) => c.method === "chat")[1].payload.retrieval).to.equal(
+    expect(client.calls.filter((c) => c.method === "send")[1].payload.retrieval).to.equal(
       undefined
     );
   });
 });
 
 describe("<singlebase-chat> knowledge and service features", () => {
-  const chatPayloads = (client: ReturnType<typeof llmClient>) =>
-    client.calls.filter((c) => c.method === "chat").map((c) => c.payload);
+  const chatPayloads = (client: ReturnType<typeof chatClient>) =>
+    client.calls.filter((c) => c.method === "send").map((c) => c.payload);
 
   it("sends the mode on every turn; kb gets its own welcome and strict instructions", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(
       html`<singlebase-chat mode="kb" auto-title="false"></singlebase-chat>`,
       client
@@ -318,8 +357,8 @@ describe("<singlebase-chat> knowledge and service features", () => {
   });
 
   it("explains a kb chat with no knowledge source", async () => {
-    const client = llmClient({
-      chat: () => {
+    const client = chatClient({
+      send: () => {
         throw Object.assign(new Error("KB_SOURCE_REQUIRED"), {
           code: "KB_SOURCE_REQUIRED",
           status: 422
@@ -337,7 +376,7 @@ describe("<singlebase-chat> knowledge and service features", () => {
   });
 
   it("docsets become a docset retrieval source, ahead of the retrieval option", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(
       html`<singlebase-chat
         docsets="support, billing support"
@@ -360,8 +399,8 @@ describe("<singlebase-chat> knowledge and service features", () => {
   });
 
   it("uses the service's source numbers and sections", async () => {
-    const client = llmClient({
-      chat: () => ({
+    const client = chatClient({
+      send: () => ({
         _id: "c1",
         message: {
           _id: "a1",
@@ -399,8 +438,8 @@ describe("<singlebase-chat> knowledge and service features", () => {
   });
 
   it("attachments-mode=payload sends files as attachments and shows what the chat keeps", async () => {
-    const client = llmClient({
-      chat: (p) => ({
+    const client = chatClient({
+      send: (p) => ({
         _id: "c1",
         message: { _id: "a1", reply_to: "u1", content: "ok" },
         attachments: (p.attachments ?? []).map((a: any, i: number) =>
@@ -415,7 +454,7 @@ describe("<singlebase-chat> knowledge and service features", () => {
             : { _id: `f${i}`, type: "content", name: a.name, saved: true, status: "ready" }
         )
       }),
-      get_chat: () => ({
+      get: () => ({
         _id: "c1",
         title: "t",
         messages: [],
@@ -470,7 +509,7 @@ describe("<singlebase-chat> knowledge and service features", () => {
     ($(el, 'button[aria-label="Remove from this chat"]') as HTMLButtonElement).click();
     await el.updateComplete;
     expect(el.attachments).to.have.length(0);
-    expect(client.calls.find((c) => c.method === "remove_chat_attachment")!.payload).to.deep.equal({
+    expect(client.calls.find((c) => c.method === "remove_attachment")!.payload).to.deep.equal({
       _id: "c1",
       attachment_id: "f0"
     });
@@ -484,7 +523,7 @@ describe("<singlebase-chat> knowledge and service features", () => {
   });
 
   it("save-attachments=false sends files for this turn only", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(
       html`<singlebase-chat
         attachments-mode="payload"
@@ -511,8 +550,8 @@ describe("<singlebase-chat> format levels", () => {
     '```order\n{"id":"A-1"}\n```'
   ].join("\n\n");
   const client = () =>
-    llmClient({
-      chat: () => ({ _id: "c1", message: { _id: "a1", reply_to: "u1", content: reply } })
+    chatClient({
+      send: () => ({ _id: "c1", message: { _id: "a1", reply_to: "u1", content: reply } })
     });
   const open = async (level?: string) => {
     const el = await mount(
@@ -560,8 +599,8 @@ describe("<singlebase-chat> format levels", () => {
   });
 
   it("allow-raw adds a per-reply toggle to the text as written", async () => {
-    const c = llmClient({
-      chat: () => ({ _id: "c1", message: { _id: "a1", reply_to: "u1", content: "Hi **there**" } })
+    const c = chatClient({
+      send: () => ({ _id: "c1", message: { _id: "a1", reply_to: "u1", content: "Hi **there**" } })
     });
     const plain = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, c);
     await plain.send("x");
@@ -619,14 +658,14 @@ describe("<singlebase-chat> format levels", () => {
   it("tells the model what it may write, per level", async () => {
     const payloads: any[] = [];
     for (const level of ["plain", "rich"]) {
-      const c = llmClient();
+      const c = chatClient();
       const el = await mount(
         html`<singlebase-chat format=${level} auto-title="false"></singlebase-chat>`,
         c
       );
       await el.send("hi");
       await until(settled(el));
-      payloads.push(c.calls.find((x) => x.method === "chat")!.payload.system_message);
+      payloads.push(c.calls.find((x) => x.method === "send")!.payload.system_message);
     }
     expect(payloads[0]).to.contain("Don't use tables, charts");
     expect(payloads[1]).to.contain('fenced "chart" block');
@@ -637,8 +676,8 @@ describe("<singlebase-chat> format levels", () => {
 describe("<singlebase-chat> history", () => {
   it("lists chats in the sidebar with bookmarked ones pinned", async () => {
     const now = new Date().toISOString();
-    const client = llmClient({
-      list_chats: () => ({
+    const client = chatClient({
+      list: () => ({
         items: [
           { _id: "c1", title: "Recent", _modified_at: now },
           { _id: "c2", title: "Pinned", bookmarked: true, _modified_at: now }
@@ -650,28 +689,28 @@ describe("<singlebase-chat> history", () => {
 
     expect($$(el, ".group").map((g) => g.textContent)).to.deep.equal(["Bookmarked", "Today"]);
     expect($$(el, ".thread-title").map((t) => t.textContent)).to.deep.equal(["Pinned", "Recent"]);
-    expect(client.calls.find((c) => c.method === "list_chats")!.payload).to.deep.equal({
+    expect(client.calls.find((c) => c.method === "list")!.payload).to.deep.equal({
       limit: 100
     });
   });
 
   it("opening or messaging a chat never reorders the list", async () => {
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
-    const client = llmClient({
-      list_chats: () => ({
+    const client = chatClient({
+      list: () => ({
         items: [
           { _id: "c1", title: "First", _modified_at: old },
           { _id: "c2", title: "Second", _modified_at: old },
           { _id: "c3", title: "Third", _modified_at: old }
         ]
       }),
-      get_chat: (p) => ({
+      get: (p) => ({
         _id: p._id,
         title: "Third",
         _modified_at: new Date().toISOString(),
         messages: []
       }),
-      chat: (p) => ({ _id: p._id, message: { _id: "a1", reply_to: "u1", content: "ok" } })
+      send: (p) => ({ _id: p._id, message: { _id: "a1", reply_to: "u1", content: "ok" } })
     });
     const el = await mount(
       html`<singlebase-chat sidebar auto-title="false"></singlebase-chat>`,
@@ -693,8 +732,8 @@ describe("<singlebase-chat> history", () => {
   });
 
   it("opens a saved chat and hides system messages", async () => {
-    const client = llmClient({
-      get_chat: () => ({
+    const client = chatClient({
+      get: () => ({
         _id: "c9",
         title: "Saved",
         bookmarked: true,
@@ -717,8 +756,8 @@ describe("<singlebase-chat> history", () => {
   });
 
   it("renames from the header", async () => {
-    const client = llmClient({
-      get_chat: () => ({ _id: "c9", title: "Old", messages: [] })
+    const client = chatClient({
+      get: () => ({ _id: "c9", title: "Old", messages: [] })
     });
     const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
     await el.openChat("c9");
@@ -731,7 +770,7 @@ describe("<singlebase-chat> history", () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     await el.updateComplete;
 
-    expect(client.calls.find((c) => c.method === "update_chat")!.payload).to.deep.equal({
+    expect(client.calls.find((c) => c.method === "update")!.payload).to.deep.equal({
       _id: "c9",
       title: "New name"
     });
@@ -739,7 +778,7 @@ describe("<singlebase-chat> history", () => {
   });
 
   it("deletes a message with undo, and only calls the server once the toast ends", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
     await el.send("keep me");
     await until(settled(el));
@@ -751,19 +790,19 @@ describe("<singlebase-chat> history", () => {
     ($(el, ".toast button") as HTMLButtonElement).click();
     await el.updateComplete;
     expect(el.thread).to.have.length(2);
-    expect(client.calls.some((c) => c.method === "delete_chat_message")).to.equal(false);
+    expect(client.calls.some((c) => c.method === "delete_message")).to.equal(false);
 
     ($$(el, 'button[aria-label="Delete message"]')[0] as HTMLButtonElement).click();
     await el.updateComplete;
     el.remove(); // leaving the page commits the pending delete
-    expect(client.calls.find((c) => c.method === "delete_chat_message")!.payload).to.deep.equal({
+    expect(client.calls.find((c) => c.method === "delete_message")!.payload).to.deep.equal({
       _id: "c1",
       message_id: "u1"
     });
   });
 
-  it("bookmarks a message through llm.bookmark_chat_message", async () => {
-    const client = llmClient();
+  it("bookmarks a message through chat.bookmark_message", async () => {
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
     await el.send("save this");
     await until(settled(el));
@@ -771,7 +810,7 @@ describe("<singlebase-chat> history", () => {
 
     ($$(el, 'button[aria-label="Bookmark message"]')[1] as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(client.calls.find((c) => c.method === "bookmark_chat_message")!.payload).to.deep.equal({
+    expect(client.calls.find((c) => c.method === "bookmark_message")!.payload).to.deep.equal({
       _id: "c1",
       message_id: "a1",
       bookmarked: true
@@ -782,7 +821,7 @@ describe("<singlebase-chat> history", () => {
 
 describe("<singlebase-chat> sidebar and radius", () => {
   it('sidebar="none" removes the list, its toggle and the list call', async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(
       html`<singlebase-chat sidebar="none" auto-title="false"></singlebase-chat>`,
       client
@@ -792,7 +831,7 @@ describe("<singlebase-chat> sidebar and radius", () => {
 
     expect($(el, ".sidebar")).to.equal(null);
     expect($(el, 'button[aria-label="Show chats"]')).to.equal(null);
-    expect(client.calls.some((c) => c.method === "list_chats")).to.equal(false);
+    expect(client.calls.some((c) => c.method === "list")).to.equal(false);
 
     // With no list, the header carries New chat.
     await el.send("hi");
@@ -805,7 +844,10 @@ describe("<singlebase-chat> sidebar and radius", () => {
   });
 
   it('sidebar="closed" starts closed but keeps the toggle', async () => {
-    const el = await mount(html`<singlebase-chat sidebar="closed"></singlebase-chat>`, llmClient());
+    const el = await mount(
+      html`<singlebase-chat sidebar="closed"></singlebase-chat>`,
+      chatClient()
+    );
     await aTimeout(50);
     await el.updateComplete;
     expect($(el, ".sidebar")).to.equal(null);
@@ -854,7 +896,7 @@ describe("<singlebase-chat> embeds and config", () => {
   it("launcher opens and closes a dialog panel", async () => {
     const el = await mount(
       html`<singlebase-chat embed="launcher" unread-badge></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     expect($(el, '[role="dialog"]')).to.equal(null);
     expect($(el, ".badge")).to.exist;
@@ -876,7 +918,7 @@ describe("<singlebase-chat> embeds and config", () => {
         greeting-bubble
         bubble-text="Need help?"
       ></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     expect($(el, ".bubble")).to.equal(null);
     await aTimeout(1300);
@@ -885,14 +927,14 @@ describe("<singlebase-chat> embeds and config", () => {
   });
 
   it("inline expands to fill the window", async () => {
-    const el = await mount(html`<singlebase-chat embed="inline"></singlebase-chat>`, llmClient());
+    const el = await mount(html`<singlebase-chat embed="inline"></singlebase-chat>`, chatClient());
     ($(el, 'button[aria-label="Expand"]') as HTMLButtonElement).click();
     await el.updateComplete;
     expect($(el, ".frame")!.classList.contains("expanded")).to.equal(true);
   });
 
   it("applies a config object and uses custom prompts", async () => {
-    const el = await mount(html`<singlebase-chat></singlebase-chat>`, llmClient());
+    const el = await mount(html`<singlebase-chat></singlebase-chat>`, chatClient());
     el.config = {
       mode: "rag",
       prompts: ["Chart my sales"],
@@ -908,8 +950,8 @@ describe("<singlebase-chat> embeds and config", () => {
   });
 
   it("takes the client and a chat to open through config", async () => {
-    const client = llmClient({
-      get_chat: () => ({ _id: "c7", title: "From config", messages: [] })
+    const client = chatClient({
+      get: () => ({ _id: "c7", title: "From config", messages: [] })
     });
     const el = await fixture<SinglebaseChat>(html`<singlebase-chat></singlebase-chat>`);
     el.config = {
@@ -936,7 +978,7 @@ describe("<singlebase-chat> embeds and config", () => {
   it("configure() changes settings on the fly and keeps the conversation", async () => {
     const el = await mount(
       html`<singlebase-chat auto-title="false"></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     await el.send("keep this");
     await until(settled(el));
@@ -962,7 +1004,7 @@ describe("<singlebase-chat> embeds and config", () => {
         allow-feedback="false"
         show-time="false"
       ></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     await el.send("hello");
     await until(settled(el));
@@ -991,7 +1033,7 @@ describe("<singlebase-chat> embeds and config", () => {
         allow-copy="false"
         allow-regenerate="false"
       ></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     await el.send("hello");
     await until(settled(el));
@@ -1004,7 +1046,7 @@ describe("<singlebase-chat> embeds and config", () => {
   it("footnote takes custom text, and an empty string hides it", async () => {
     const el = await mount(
       html`<singlebase-chat footnote="Answers come from our docs."></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     expect($(el, ".footnote")!.textContent!.trim()).to.equal("Answers come from our docs.");
     el.configure({ footnote: "" });
@@ -1018,7 +1060,7 @@ describe("<singlebase-chat> embeds and config", () => {
   it("welcome: prompts none or [] hide the cards; eyebrow is custom or hidden", async () => {
     const el = await mount(
       html`<singlebase-chat prompts="none" eyebrow="Support"></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     expect($(el, ".prompts")).to.equal(null);
     expect($(el, ".welcome-head .label")!.textContent).to.equal("Support");
@@ -1039,7 +1081,7 @@ describe("<singlebase-chat> embeds and config", () => {
       html`<singlebase-chat
         ><div slot="welcome"><h1>Hello from the page</h1></div></singlebase-chat
       >`,
-      llmClient()
+      chatClient()
     );
     const slot = $(el, 'slot[name="welcome"]') as HTMLSlotElement;
     expect(slot.assignedElements().map((e) => e.textContent)).to.deep.equal([
@@ -1055,8 +1097,8 @@ describe("<singlebase-chat> embeds and config", () => {
   });
 
   it("show-composer=false shows a saved chat read-only", async () => {
-    const client = llmClient({
-      get_chat: () => ({
+    const client = chatClient({
+      get: () => ({
         _id: "c9",
         title: "Saved",
         messages: [
@@ -1082,7 +1124,7 @@ describe("<singlebase-chat> embeds and config", () => {
   });
 
   it("followups asks the model; show-followups decides whether they're shown", async () => {
-    const c = llmClient();
+    const c = chatClient();
     const hidden = await mount(
       html`<singlebase-chat show-followups="false" auto-title="false"></singlebase-chat>`,
       c
@@ -1090,7 +1132,7 @@ describe("<singlebase-chat> embeds and config", () => {
     await hidden.send("hi");
     await until(settled(hidden));
     await hidden.updateComplete;
-    expect(c.calls.find((x) => x.method === "chat")!.payload.system_message).to.contain(
+    expect(c.calls.find((x) => x.method === "send")!.payload.system_message).to.contain(
       "FOLLOWUPS:"
     );
     expect($(hidden, ".followups")).to.equal(null);
@@ -1100,14 +1142,14 @@ describe("<singlebase-chat> embeds and config", () => {
     await hidden.updateComplete;
     expect($$(hidden, ".followup")).to.have.length(3);
 
-    const c2 = llmClient();
+    const c2 = chatClient();
     const off = await mount(
       html`<singlebase-chat followups="false" auto-title="false"></singlebase-chat>`,
       c2
     );
     await off.send("hi");
     await until(settled(off));
-    expect(c2.calls.find((x) => x.method === "chat")!.payload.system_message).not.to.contain(
+    expect(c2.calls.find((x) => x.method === "send")!.payload.system_message).not.to.contain(
       "FOLLOWUPS:"
     );
   });
@@ -1115,7 +1157,7 @@ describe("<singlebase-chat> embeds and config", () => {
   it("allow-search=false removes the chat list's search box", async () => {
     const el = await mount(
       html`<singlebase-chat sidebar allow-search="false"></singlebase-chat>`,
-      llmClient()
+      chatClient()
     );
     await aTimeout(50);
     await el.updateComplete;
@@ -1128,7 +1170,7 @@ describe("<singlebase-chat> embeds and config", () => {
       html`<singlebase-chat sidebar
         ><div slot="sidebar">Plan: Pro · <a href="/usage">Usage</a></div></singlebase-chat
       >`,
-      llmClient()
+      chatClient()
     );
     await aTimeout(50);
     await el.updateComplete;
@@ -1137,7 +1179,7 @@ describe("<singlebase-chat> embeds and config", () => {
     const slot = box.querySelector("slot") as HTMLSlotElement;
     expect(slot.assignedElements()[0].textContent).to.contain("Plan: Pro");
 
-    const bare = await mount(html`<singlebase-chat sidebar></singlebase-chat>`, llmClient());
+    const bare = await mount(html`<singlebase-chat sidebar></singlebase-chat>`, chatClient());
     await aTimeout(50);
     await bare.updateComplete;
     expect(getComputedStyle($(bare, ".side-extra")!).display).to.equal("none");
@@ -1145,11 +1187,11 @@ describe("<singlebase-chat> embeds and config", () => {
 
   it("show-sources, show-new-chat and show-bookmarked hide their parts", async () => {
     const now = new Date().toISOString();
-    const client = llmClient({
-      list_chats: () => ({
+    const client = chatClient({
+      list: () => ({
         items: [{ _id: "c2", title: "Pinned", bookmarked: true, _modified_at: now }]
       }),
-      chat: () => ({
+      send: () => ({
         _id: "c1",
         message: {
           _id: "a1",
@@ -1188,7 +1230,7 @@ describe("<singlebase-chat> embeds and config", () => {
   });
 
   it("beforeSend can change the request, asynchronously", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
     el.beforeSend = async (payload, { isNew }) => {
       await aTimeout(5);
@@ -1197,24 +1239,24 @@ describe("<singlebase-chat> embeds and config", () => {
     };
     await el.send("My card is 1234-5678");
     await until(settled(el));
-    const sent = client.calls.find((c) => c.method === "chat")!.payload;
+    const sent = client.calls.find((c) => c.method === "send")!.payload;
     expect(sent.message).to.equal("My card is [redacted]");
     expect(sent.metadata).to.deep.equal({ page: "/billing", isNew: true });
   });
 
   it("beforeSend returning false cancels and gives the text back", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
     el.beforeSend = () => false;
     await el.send("never mind");
     await el.updateComplete;
-    expect(client.calls.some((c) => c.method === "chat")).to.equal(false);
+    expect(client.calls.some((c) => c.method === "send")).to.equal(false);
     expect(el.thread).to.have.length(0);
     expect(($(el, "textarea.input") as HTMLTextAreaElement).value).to.equal("never mind");
   });
 
   it("beforeSend that forgets to return never sends the original", async () => {
-    const client = llmClient();
+    const client = chatClient();
     const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
     const errors: any[] = [];
     el.addEventListener("singlebase-chat-error", (e) => errors.push((e as CustomEvent).detail));
@@ -1223,14 +1265,14 @@ describe("<singlebase-chat> embeds and config", () => {
     }) as never;
     await el.send("secret");
     await el.updateComplete;
-    expect(client.calls.some((c) => c.method === "chat")).to.equal(false);
+    expect(client.calls.some((c) => c.method === "send")).to.equal(false);
     expect(errors[0].code).to.equal("BEFORE_SEND_INVALID");
     expect($(el, ".error-card")).to.exist;
   });
 
   it("afterParse rewrites the parsed blocks before drawing", async () => {
-    const client = llmClient({
-      chat: () => ({
+    const client = chatClient({
+      send: () => ({
         _id: "c1",
         message: {
           _id: "a1",
@@ -1280,17 +1322,17 @@ describe("<singlebase-chat> chat key and starter questions", () => {
   };
   const called = (client: { calls: Call[] }, method: string) =>
     client.calls.filter((c) => c.method === method);
-  const chatPayloads = (client: { calls: Call[] }) => called(client, "chat").map((c) => c.payload);
+  const chatPayloads = (client: { calls: Call[] }) => called(client, "send").map((c) => c.payload);
 
   it("opens the chat that has the key, then continues it by id", async () => {
-    const client = llmClient({ get_chat: () => savedChat });
+    const client = chatClient({ get: () => savedChat });
     const el = await mount(
       html`<singlebase-chat chat-key="order-4411" auto-title="false"></singlebase-chat>`,
       client
     );
     await until(() => el.thread.length === 2);
 
-    expect(called(client, "get_chat")[0].payload).to.deep.equal({ key: "order-4411" });
+    expect(called(client, "get")[0].payload).to.deep.equal({ key: "order-4411" });
     expect(el.chatId).to.equal("k1");
 
     await el.send("Any update?");
@@ -1301,12 +1343,12 @@ describe("<singlebase-chat> chat key and starter questions", () => {
   });
 
   it("creates the chat under the key when none exists yet", async () => {
-    const client = llmClient({ get_chat: notFound });
+    const client = chatClient({ get: notFound });
     const el = await mount(
       html`<singlebase-chat chat-key="order-4411" auto-title="false"></singlebase-chat>`,
       client
     );
-    await until(() => called(client, "get_chat").length === 1);
+    await until(() => called(client, "get").length === 1);
     await el.updateComplete;
     expect($(el, ".toast")).to.not.exist;
     expect(el.chatId).to.equal(null);
@@ -1319,32 +1361,32 @@ describe("<singlebase-chat> chat key and starter questions", () => {
   });
 
   it("stops using the key once the user starts a new chat", async () => {
-    const client = llmClient({ get_chat: notFound });
+    const client = chatClient({ get: notFound });
     const el = await mount(
       html`<singlebase-chat chat-key="order-4411" auto-title="false"></singlebase-chat>`,
       client
     );
-    await until(() => called(client, "get_chat").length === 1);
+    await until(() => called(client, "get").length === 1);
     el.newChat();
     await el.send("Something else");
     await until(settled(el));
     expect(chatPayloads(client)[0].key).to.equal(undefined);
-    expect(called(client, "get_chat")).to.have.length(1);
+    expect(called(client, "get")).to.have.length(1);
   });
 
   it("lets chat-id win over chat-key", async () => {
-    const client = llmClient({ get_chat: () => ({ ...savedChat, _id: "c9" }) });
+    const client = chatClient({ get: () => ({ ...savedChat, _id: "c9" }) });
     const el = await mount(
       html`<singlebase-chat chat-id="c9" chat-key="order-4411"></singlebase-chat>`,
       client
     );
     await until(() => el.thread.length === 2);
-    expect(called(client, "get_chat").map((c) => c.payload)).to.deep.equal([{ _id: "c9" }]);
+    expect(called(client, "get").map((c) => c.payload)).to.deep.equal([{ _id: "c9" }]);
   });
 
   it("prepares the chat with its context and shows the stored starters", async () => {
-    const client = llmClient({
-      prepare_chat: () => ({
+    const client = chatClient({
+      prepare: () => ({
         _id: "p1",
         key: "order-4411",
         title: null,
@@ -1366,13 +1408,13 @@ describe("<singlebase-chat> chat key and starter questions", () => {
     await until(() => el.starters.length === 2);
     await el.updateComplete;
 
-    const prepare = called(client, "prepare_chat")[0].payload;
+    const prepare = called(client, "prepare")[0].payload;
     expect(prepare.key).to.equal("order-4411");
     expect(prepare.starters).to.equal(4);
     expect(prepare.mode).to.equal("rag");
     expect(prepare.retrieval).to.deep.equal([{ source: "json", data: { order: 4411 } }]);
     expect(prepare.system_message).to.be.a("string");
-    expect(called(client, "get_chat")).to.have.length(0);
+    expect(called(client, "get")).to.have.length(0);
 
     const cards = $$(el, ".prompt .prompt-text").map((c) => c.textContent!.trim());
     expect(cards).to.deep.equal(["When will it arrive?", "Can I change the address?"]);
@@ -1390,13 +1432,13 @@ describe("<singlebase-chat> chat key and starter questions", () => {
   });
 
   it("falls back to the mode's prompts when starters can't be made", async () => {
-    const client = llmClient({
-      prepare_chat: () => {
+    const client = chatClient({
+      prepare: () => {
         throw new Error("UNKNOWN_OPERATION");
       }
     });
     const el = await mount(html`<singlebase-chat prompts="auto"></singlebase-chat>`, client);
-    await until(() => called(client, "prepare_chat").length === 1);
+    await until(() => called(client, "prepare").length === 1);
     await aTimeout(0);
     await el.updateComplete;
 
@@ -1407,11 +1449,11 @@ describe("<singlebase-chat> chat key and starter questions", () => {
   });
 
   it("still opens the keyed chat on a service without prepare_chat", async () => {
-    const client = llmClient({
-      prepare_chat: () => {
+    const client = chatClient({
+      prepare: () => {
         throw new Error("UNKNOWN_OPERATION");
       },
-      get_chat: () => savedChat
+      get: () => savedChat
     });
     const el = await mount(
       html`<singlebase-chat chat-key="order-4411" prompts="auto"></singlebase-chat>`,
@@ -1422,27 +1464,27 @@ describe("<singlebase-chat> chat key and starter questions", () => {
   });
 
   it("doesn't replace an open conversation when only the context changes", async () => {
-    const client = llmClient({ prepare_chat: () => ({ _id: "p1", messages: [], starters: [] }) });
+    const client = chatClient({ prepare: () => ({ _id: "p1", messages: [], starters: [] }) });
     const el = await mount(
       html`<singlebase-chat prompts="auto" auto-title="false"></singlebase-chat>`,
       client
     );
-    await until(() => called(client, "prepare_chat").length === 1);
+    await until(() => called(client, "prepare").length === 1);
     await el.send("Hello");
     await until(settled(el));
 
     el.retrieval = [{ source: "json", data: { page: 2 } }];
     await el.updateComplete;
     await aTimeout(20);
-    expect(called(client, "prepare_chat")).to.have.length(1);
+    expect(called(client, "prepare")).to.have.length(1);
     expect(el.thread).to.have.length(2);
   });
 });
 
 describe("<singlebase-chat> reader view options", () => {
   const withSources = () =>
-    llmClient({
-      chat: () => ({
+    chatClient({
+      send: () => ({
         _id: "c1",
         message: {
           _id: "a1",
@@ -1551,8 +1593,8 @@ describe("<singlebase-chat> sources from one document", () => {
     }
   ];
   const answer = (content: string) =>
-    llmClient({
-      chat: () => ({
+    chatClient({
+      send: () => ({
         _id: "c1",
         message: { _id: "a1", reply_to: "u1", content, sources: passages }
       })
@@ -1621,8 +1663,8 @@ describe("<singlebase-chat> sources from one document", () => {
   it("groups by the document id, not the title", async () => {
     const el = await mount(
       html`<singlebase-chat mode="rag" auto-title="false"></singlebase-chat>`,
-      llmClient({
-        chat: () => ({
+      chatClient({
+        send: () => ({
           _id: "c1",
           message: {
             _id: "a1",
@@ -1651,8 +1693,8 @@ describe("<singlebase-chat> sources from one document", () => {
   it("keeps separate documents separate, even in one collection", async () => {
     const el = await mount(
       html`<singlebase-chat mode="rag" auto-title="false"></singlebase-chat>`,
-      llmClient({
-        chat: () => ({
+      chatClient({
+        send: () => ({
           _id: "c1",
           message: {
             _id: "a1",
@@ -1671,4 +1713,100 @@ describe("<singlebase-chat> sources from one document", () => {
     await el.updateComplete;
     expect($$(el, ".source-card")).to.have.length(2);
   });
+});
+
+describe("<singlebase-chat> operation routing", () => {
+  const legacyNames: Record<string, string> = {
+    send: "chat",
+    prepare: "prepare_chat",
+    list: "list_chats",
+    get: "get_chat",
+    update: "update_chat",
+    bookmark: "bookmark_chat",
+    delete: "delete_chat",
+    bookmark_message: "bookmark_chat_message",
+    delete_message: "delete_chat_message",
+    remove_attachment: "remove_chat_attachment"
+  };
+
+  for (const legacy of [false, true]) {
+    it(`routes every chat action with unchanged payloads through ${legacy ? "legacy llm" : "chat"}`, async () => {
+      const calls: Call[] = [];
+      const service = (namespace: string) => ({
+        async call(method: string, payload: any = {}) {
+          calls.push({ service: namespace, method, payload });
+          const name = legacy
+            ? (Object.keys(legacyNames).find((key) => legacyNames[key] === method) ?? method)
+            : method;
+          if (name === "generate") return { result: "A tidy title" };
+          if (name === "list") return { items: [] };
+          if (name === "send")
+            return { _id: "c1", message: { _id: "a1", reply_to: "u1", content: "Hello" } };
+          if (name === "prepare" || name === "get")
+            return { _id: "c1", title: "Saved", messages: [], starters: [] };
+          return {};
+        }
+      });
+      // No authentication method: older wrappers can still request a title.
+      const client = { llm: service("llm"), ...(legacy ? {} : { chat: service("chat") }) };
+      const el = await mount(
+        html`<singlebase-chat prompts="auto" auto-title="false"></singlebase-chat>`,
+        client
+      );
+      const method = (name: string) => (legacy ? legacyNames[name] : name);
+      await until(() => calls.some((c) => c.method === method("prepare")));
+      await aTimeout(0);
+      await el.openChat("c1");
+      await (el as any).loadChats();
+      let sent: unknown;
+      el.beforeSend = (payload) => {
+        sent = { ...payload };
+        return payload;
+      };
+      await el.send("Question");
+      await until(settled(el));
+      await (el as any).retitle("c1", "Question", "Hello");
+      await (el as any).toggleChatBookmark("c1");
+      await (el as any).toggleMessageBookmark(el.thread[1]);
+      await (el as any).removeSavedFile({ id: "f1", name: "notes.md" });
+      await (el as any).deleteOnServer(["u1"]);
+      (el as any).deleteMessage(el.thread[1]);
+      // The next toast commits the pending message delete.
+      (el as any).deleteChat("c1");
+      el.remove();
+
+      const chatCalls = calls.filter((c) => c.method !== "generate");
+      expect(chatCalls.map((c) => c.service)).to.deep.equal(
+        chatCalls.map(() => (legacy ? "llm" : "chat"))
+      );
+      expect(chatCalls.map((c) => c.method)).to.deep.equal(
+        [
+          "prepare",
+          "get",
+          "list",
+          "send",
+          "update",
+          "bookmark",
+          "bookmark_message",
+          "remove_attachment",
+          "delete_message",
+          "delete_message",
+          "delete"
+        ].map(method)
+      );
+      expect(chatCalls.slice(1).map((c) => c.payload)).to.deep.equal([
+        { _id: "c1" },
+        { limit: 100 },
+        sent,
+        { _id: "c1", title: "A tidy title" },
+        { _id: "c1", bookmarked: true },
+        { _id: "c1", message_id: "a1", bookmarked: true },
+        { _id: "c1", attachment_id: "f1" },
+        { _id: "c1", message_id: "u1" },
+        { _id: "c1", message_id: "a1" },
+        { _id: "c1" }
+      ]);
+      expect(calls.find((c) => c.method === "generate")!.service).to.equal("llm");
+    });
+  }
 });

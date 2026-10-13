@@ -30,15 +30,24 @@ describe("SinglebaseClient", () => {
     const sbc = SinglebaseClient(OPTIONS(fetchMock));
 
     await sbc.data.insert({ name: "Ada" }, { options: { collection: "users" } });
-    await sbc.llm.summarize({ text: "hello" });
+    await sbc.llm.summarize({ content: "hello" });
     await sbc.files.list({ id: 1 });
     await sbc.users.get();
+    await sbc.chat.send({ message: "Hi" });
+    await sbc.chat.call("get", { _id: "c1" });
+    await sbc.llm.chat({ message: "Legacy" });
 
     expect(seen[0].operation).toBe("data.insert");
     expect(seen[0].options).toEqual({ collection: "users" });
     expect("collection" in seen[0]).toBe(false);
     expect(seen[0].payload).toEqual({ name: "Ada" });
     expect(seen[1].operation).toBe("llm.summarize");
+    expect(seen[1].payload).toEqual({ content: "hello" });
+    expect(seen[4].operation).toBe("chat.send");
+    expect(seen[4].payload).toEqual({ message: "Hi" });
+    expect(seen[5].operation).toBe("chat.get");
+    expect(seen[6].operation).toBe("llm.chat");
+    expect(sbc.chat).toBe(sbc.service("chat"));
     expect(seen[2].operation).toBe("files.list");
     expect(seen[3].operation).toBe("users.get");
     expect(seen[3].payload).toEqual({});

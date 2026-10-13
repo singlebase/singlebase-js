@@ -120,6 +120,8 @@ export interface SinglebaseClientInstance {
   /** Administrative user management. */
   readonly users: ServiceNamespace;
   readonly llm: ServiceNamespace;
+  /** Conversations and chat management. */
+  readonly chat: ServiceNamespace;
 
   /** Namespace for any other service, e.g. `sbc.service("search").query({...})`. */
   service(namespace: string): ServiceNamespace;
@@ -149,7 +151,7 @@ export interface SinglebaseClientInstance {
  *
  * await sbc.auth.signIn({ email, password });
  * await sbc.data.query({ collection: "notes", limit: 10 });
- * await sbc.llm.summarize({ text });
+ * await sbc.llm.summarize({ content: text });
  * ```
  *
  * Clients are cached by connection identity, so calling this anywhere on the
@@ -221,6 +223,7 @@ function buildClient(options: SinglebaseClientOptions): SinglebaseClientInstance
     user: service("user"),
     users: service("users"),
     llm: service("llm"),
+    chat: service("chat"),
     service,
     dispatch: (envelope, opts) => dispatcher.dispatch(envelope, opts),
     isAuthenticated: () => authClient?.isAuthenticated() ?? false,
