@@ -777,38 +777,91 @@ describe("<singlebase-chat> history", () => {
     expect($(el, ".title")!.textContent!.trim()).to.equal("New name");
   });
 
-  it("deletes a message with undo, and only calls the server once the toast ends", async () => {
+  it("deletes a question and its answer together, with one undo", async () => {
     const client = chatClient();
     const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
     await el.send("keep me");
     await until(settled(el));
     await el.updateComplete;
 
-    ($$(el, 'button[aria-label="Delete message"]')[0] as HTMLButtonElement).click();
+    // One delete, under the answer, for the whole exchange.
+    const buttons = () => $$(el, 'button[aria-label="Delete question and answer"]');
+    expect(buttons()).to.have.length(1);
+    expect($(el, ".msg.bot")!.contains(buttons()[0])).to.equal(true);
+    expect($(el, 'button[aria-label="Delete message"]')).to.equal(null);
+
+    buttons()[0].click();
     await el.updateComplete;
-    expect(el.thread).to.have.length(1);
+    expect(el.thread).to.have.length(0);
+    expect($(el, ".toast")!.textContent).to.contain("Question and answer deleted");
+
     ($(el, ".toast button") as HTMLButtonElement).click();
     await el.updateComplete;
-    expect(el.thread).to.have.length(2);
+    expect(el.thread.map((m) => m.role)).to.deep.equal(["user", "assistant"]);
     expect(client.calls.some((c) => c.method === "delete_message")).to.equal(false);
 
-    ($$(el, 'button[aria-label="Delete message"]')[0] as HTMLButtonElement).click();
+    const deleted: any[] = [];
+    el.addEventListener("singlebase-chat-message-delete", (e) =>
+      deleted.push((e as CustomEvent).detail)
+    );
+    buttons()[0].click();
     await el.updateComplete;
     el.remove(); // leaving the page commits the pending delete
-    expect(client.calls.find((c) => c.method === "delete_message")!.payload).to.deep.equal({
-      _id: "c1",
-      message_id: "u1"
-    });
+    expect(
+      client.calls.filter((c) => c.method === "delete_message").map((c) => c.payload)
+    ).to.deep.equal([
+      { _id: "c1", message_id: "u1" },
+      { _id: "c1", message_id: "a1" }
+    ]);
+    expect(deleted).to.deep.equal([{ chatId: "c1", messageId: "a1", messageIds: ["u1", "a1"] }]);
   });
 
-  it("bookmarks a message through chat.bookmark_message", async () => {
+  it("a question has copy and edit; bookmark and delete sit under the answer", async () => {
+    const el = await mount(
+      html`<singlebase-chat auto-title="false"></singlebase-chat>`,
+      chatClient()
+    );
+    await el.send("hello");
+    await until(settled(el));
+    await el.updateComplete;
+
+    const labels = (selector: string) =>
+      $$(el, `${selector} .toolbar button`).map((b) => b.getAttribute("aria-label"));
+    expect(labels(".msg.user")).to.deep.equal(["Edit and resend", "Copy"]);
+    expect(labels(".msg.bot")).to.include.members([
+      "Copy",
+      "Regenerate",
+      "Bookmark",
+      "Delete question and answer"
+    ]);
+    expect($$(el, 'button[aria-label="Bookmark"]')).to.have.length(1);
+  });
+
+  it("lets a question with a failed answer be deleted on its own", async () => {
+    const client = chatClient({
+      send: () => {
+        throw new Error("BOOM");
+      }
+    });
+    const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
+    await el.send("this will fail");
+    await until(settled(el));
+    await el.updateComplete;
+
+    ($(el, '.msg.user button[aria-label="Delete message"]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    // The failed reply goes with it.
+    expect(el.thread).to.have.length(0);
+  });
+
+  it("bookmarks an exchange once, on its answer", async () => {
     const client = chatClient();
     const el = await mount(html`<singlebase-chat auto-title="false"></singlebase-chat>`, client);
     await el.send("save this");
     await until(settled(el));
     await el.updateComplete;
 
-    ($$(el, 'button[aria-label="Bookmark message"]')[1] as HTMLButtonElement).click();
+    ($(el, '.msg.bot button[aria-label="Bookmark"]') as HTMLButtonElement).click();
     await el.updateComplete;
     expect(client.calls.find((c) => c.method === "bookmark_message")!.payload).to.deep.equal({
       _id: "c1",
@@ -1013,8 +1066,9 @@ describe("<singlebase-chat> embeds and config", () => {
     for (const label of [
       "Bookmark chat",
       "Delete chat",
-      "Bookmark message",
+      "Bookmark",
       "Delete message",
+      "Delete question and answer",
       "Helpful",
       "Not helpful"
     ]) {
@@ -1040,7 +1094,7 @@ describe("<singlebase-chat> embeds and config", () => {
     await el.updateComplete;
     expect($(el, 'button[aria-label="Copy"]')).to.equal(null);
     expect($(el, 'button[aria-label="Regenerate"]')).to.equal(null);
-    expect($(el, 'button[aria-label="Bookmark message"]')).to.exist;
+    expect($(el, 'button[aria-label="Bookmark"]')).to.exist;
   });
 
   it("footnote takes custom text, and an empty string hides it", async () => {
@@ -1791,6 +1845,7 @@ describe("<singlebase-chat> operation routing", () => {
           "remove_attachment",
           "delete_message",
           "delete_message",
+          "delete_message",
           "delete"
         ].map(method)
       );
@@ -1803,10 +1858,81 @@ describe("<singlebase-chat> operation routing", () => {
         { _id: "c1", message_id: "a1", bookmarked: true },
         { _id: "c1", attachment_id: "f1" },
         { _id: "c1", message_id: "u1" },
+        { _id: "c1", message_id: "u1" },
         { _id: "c1", message_id: "a1" },
         { _id: "c1" }
       ]);
       expect(calls.find((c) => c.method === "generate")!.service).to.equal("llm");
     });
   }
+});
+
+describe("<singlebase-chat> where a new answer lands", () => {
+  const long = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of a long answer.`).join(
+    "\n\n"
+  );
+  const reply = (content: string) =>
+    chatClient({ send: () => ({ _id: "c1", message: { _id: "a1", reply_to: "u1", content } }) });
+  const mountSized = async (client: unknown) => {
+    const el = await mount(
+      html`<singlebase-chat
+        style="display:block;height:420px;width:700px"
+        sidebar="none"
+        auto-title="false"
+      ></singlebase-chat>`,
+      client
+    );
+    return el;
+  };
+  /** How far the answer's top is from the top of the scrolling area. */
+  const answerOffset = (el: SinglebaseChat) => {
+    const scroller = $(el, ".scroller")!;
+    const answer = $$(el, ".msg.bot").pop()!;
+    return answer.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  };
+
+  it("keeps a long answer at its top instead of scrolling to the end", async () => {
+    const el = await mountSized(reply(long));
+    await el.send("Tell me everything");
+    await until(settled(el));
+    await aTimeout(60);
+    await el.updateComplete;
+
+    const scroller = $(el, ".scroller")!;
+    expect(scroller.scrollHeight).to.be.greaterThan(scroller.clientHeight * 2);
+    expect(answerOffset(el)).to.be.within(0, 40);
+    // It is not at the bottom.
+    expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).to.be.greaterThan(
+      200
+    );
+    // The arrival glow plays on the answer that is in view.
+    expect($(el, ".msg.bot .arrived")).to.exist;
+    // No "jump to latest" prompt: the reader is where the answer starts.
+    expect($(el, ".jump")).to.not.exist;
+  });
+
+  it("shows a short answer whole, with its follow-ups", async () => {
+    const el = await mountSized(reply("Short answer.\n\nFOLLOWUPS: One? | Two?"));
+    await el.send("Hi");
+    await until(settled(el));
+    await aTimeout(60);
+    await el.updateComplete;
+
+    const scroller = $(el, ".scroller")!;
+    expect(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight).to.be.lessThan(4);
+    expect($$(el, ".followup")).to.have.length(2);
+  });
+
+  it("lets go once the reader scrolls on their own", async () => {
+    const el = await mountSized(reply(long));
+    void el.send("Tell me everything");
+    await until(() => el.thread[1]?.phase === "streaming" && el.thread[1].content.length > 400);
+    const scroller = $(el, ".scroller")!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 0;
+    // The reply keeps arriving, but the view stays where the reader put it.
+    await aTimeout(250);
+    expect(el.thread[1].phase).to.equal("streaming");
+    expect(scroller.scrollTop).to.equal(0);
+  });
 });

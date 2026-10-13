@@ -16,6 +16,18 @@ All three packages (`@singlebase/core`, `@singlebase/singlebase-sdk`,
   for clients without a `chat` namespace.
 - Title requests use the new `llm.generate` payload (`content`, `input`,
   `output`) and skip generation for unauthenticated clients.
+- A new answer in `<singlebase-chat>` now stays at its first line instead of
+  scrolling to its end, so a long reply reads from the top. The view lets go as
+  soon as the reader scrolls. A short reply still shows whole, with its
+  follow-ups.
+- The arrival glow on a new answer lasts about a second longer.
+- **A question and its answer are now one exchange in `<singlebase-chat>`.**
+  Delete removes both, with one Undo. There's one bookmark, on the answer. The
+  question's toolbar has Edit and Copy; the answer's has Copy, Regenerate,
+  Bookmark and Delete. A question with no answer, or a failed one, keeps its
+  own delete. `singlebase-chat-message-delete` now also carries `messageIds`.
+  New messages: `deleteExchange` and `exchangeDeleted`; `bookmarkMessage` now
+  reads "Bookmark".
 
 ## 0.9.0
 

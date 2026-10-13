@@ -2221,7 +2221,7 @@ export const chatStyles = css`
     z-index: 0;
     pointer-events: none;
     border-radius: var(--c-r4);
-    animation: aiDone 2.6s ease-out forwards;
+    animation: aiDone 3.6s ease-out forwards;
   }
 
   .arrived .wash {
@@ -2266,7 +2266,7 @@ export const chatStyles = css`
       oklch(0.88 0.07 260 / 0.5) 50%,
       transparent 75%
     );
-    animation: aiSweep 1.6s cubic-bezier(0.3, 0.6, 0.3, 1) forwards;
+    animation: aiSweep 2.2s cubic-bezier(0.3, 0.6, 0.3, 1) forwards;
   }
 
   .pill {

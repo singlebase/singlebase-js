@@ -330,7 +330,9 @@ const CALLOUT_MESSAGE = {
   warning: "calloutWarning",
   caution: "calloutCaution"
 } as const;
-const ARRIVED_MS = 2600;
+const ARRIVED_MS = 3600;
+/** Space kept above a reply pinned to the top of the view, in px. */
+const ANSWER_TOP_GAP = 16;
 
 const CHART_COLORS = [
   "var(--c-ink)",
@@ -886,6 +888,8 @@ export class SinglebaseChat extends LitElement {
   private observed: Element | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | undefined;
   private shownPassage = "";
+  /** The reply being pinned to the top of the view while it arrives. */
+  private anchorKey = "";
   private media: MediaQueryList | null = null;
   private focusNext = "";
   private bubbleScheduled = false;
@@ -1681,8 +1685,13 @@ export class SinglebaseChat extends LitElement {
       if (run === this.run) {
         this.busy = false;
         this.abort = null;
-        // Follow-ups appear once the turn is over; keep them in view.
-        if (this.stick) void this.scrollToBottom();
+        // Follow-ups appear once the turn is over. A reply the reader is
+        // still pinned to stays at its top; otherwise keep the end in view.
+        if (this.anchorKey === bot.key) {
+          void this.scrollToAnswer(bot.key).then(() => {
+            if (this.anchorKey === bot.key) this.anchorKey = "";
+          });
+        } else if (this.stick) void this.scrollToBottom();
       }
     }
   }
@@ -1707,9 +1716,14 @@ export class SinglebaseChat extends LitElement {
       this.later(() => {
         if (this.arrivedKey === bot.key) this.arrivedKey = "";
       }, ARRIVED_MS);
-      if (this.stick) void this.scrollToBottom();
+      if (this.anchorKey === bot.key) void this.scrollToAnswer(bot.key);
+      else if (this.stick) void this.scrollToBottom();
       else this.showJump = true;
     };
+
+    // Show the answer from its first line, not its last: pin its top to the
+    // top of the view, unless the reader has scrolled away to read history.
+    if (this.stick) this.anchorKey = bot.key;
 
     if (!total || reducedMotion()) {
       finish();
@@ -1738,7 +1752,9 @@ export class SinglebaseChat extends LitElement {
           return;
         }
         this.msgs = [...this.msgs];
-        if (this.stick) void this.scrollToBottom();
+        // Until the text is tall enough the view can't reach the pin, so keep
+        // nudging it there as the reply grows.
+        if (this.anchorKey === bot.key) void this.scrollToAnswer(bot.key);
       }, 16);
     });
   }
@@ -1746,6 +1762,7 @@ export class SinglebaseChat extends LitElement {
   /** Cancels any request or reveal in flight. */
   private halt() {
     this.run++;
+    this.anchorKey = "";
     this.abort?.abort();
     this.abort = null;
     clearInterval(this.revealTimer);
@@ -2010,24 +2027,44 @@ export class SinglebaseChat extends LitElement {
   }
 
   /** Removed at once; the server call waits out the undo window. */
+  /**
+   * A question and its answer belong together. Given either one, this returns
+   * both, in order; a message without its other half comes back alone.
+   */
+  private exchangeOf(m: ChatMessage): ChatMessage[] {
+    const index = this.msgs.indexOf(m);
+    if (index < 0) return [];
+    if (m.role === "assistant") {
+      const question = this.msgs[index - 1];
+      return question?.role === "user" ? [question, m] : [m];
+    }
+    const answer = this.msgs[index + 1];
+    return answer?.role === "assistant" ? [m, answer] : [m];
+  }
+
+  /** Deletes a message together with the other half of its exchange. */
   private deleteMessage(m: ChatMessage) {
     const chatId = this.activeId;
-    const index = this.msgs.indexOf(m);
-    if (index < 0) return;
-    this.msgs = this.msgs.filter((x) => x !== m);
-    if (this.panel?.key === m.key) this.panel = null;
-    this.showToast(this.msg.messageDeleted, {
+    const removed = this.exchangeOf(m);
+    if (!removed.length) return;
+    const index = this.msgs.indexOf(removed[0]);
+    this.msgs = this.msgs.filter((x) => !removed.includes(x));
+    if (removed.some((x) => x.key === this.panel?.key)) this.panel = null;
+    const client = this.resolvedClient;
+    this.showToast(removed.length > 1 ? this.msg.exchangeDeleted : this.msg.messageDeleted, {
       undo: () => {
         if (this.activeId !== chatId) return;
         const next = [...this.msgs];
-        next.splice(index, 0, m);
+        next.splice(index, 0, ...removed);
         this.msgs = next;
       },
       commit: () => {
-        this.emit("singlebase-chat-message-delete", { chatId, messageId: m.id });
-        if (chatId && m.id) {
-          void resolveChatService(this.resolvedClient)
-            ?.call("delete_message", { _id: chatId, message_id: m.id })
+        const messageIds = removed.map((x) => x.id).filter((id): id is string => !!id);
+        this.emit("singlebase-chat-message-delete", { chatId, messageId: m.id, messageIds });
+        if (!chatId) return;
+        for (const id of messageIds) {
+          void resolveChatService(client)
+            ?.call("delete_message", { _id: chatId, message_id: id })
             .catch(() => {});
         }
       }
@@ -2146,6 +2183,28 @@ export class SinglebaseChat extends LitElement {
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
     this.showJump = false;
   }
+
+  /**
+   * Scrolls so a reply starts at the top of the view. A short reply can't
+   * reach the top; then the browser stops at the end, which shows it whole.
+   */
+  private async scrollToAnswer(key: string) {
+    await this.updateComplete;
+    if (this.anchorKey !== key) return;
+    const scroller = this.renderRoot.querySelector<HTMLElement>(".scroller");
+    const answer = Array.from(
+      this.renderRoot.querySelectorAll<HTMLElement>(".msg.bot[data-key]")
+    ).find((el) => el.dataset.key === key);
+    if (!scroller || !answer) return;
+    const offset = answer.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop += offset - ANSWER_TOP_GAP;
+    this.showJump = false;
+  }
+
+  /** The reader took over scrolling: stop pinning the reply. */
+  private releaseAnchor = () => {
+    this.anchorKey = "";
+  };
 
   private onScroll(event: Event) {
     const el = event.currentTarget as HTMLElement;
@@ -2284,6 +2343,10 @@ export class SinglebaseChat extends LitElement {
           aria-busy=${this.busy ? "true" : "false"}
           part="messages"
           @scroll=${this.onScroll}
+          @wheel=${this.releaseAnchor}
+          @touchmove=${this.releaseAnchor}
+          @pointerdown=${this.releaseAnchor}
+          @keydown=${this.releaseAnchor}
         >
           ${
             this.msgs.length || this.loadingThread || this.threadError
@@ -2821,13 +2884,19 @@ export class SinglebaseChat extends LitElement {
       ${repeat(
         this.msgs,
         (m) => m.key,
-        (m, i) => (m.role === "user" ? this.renderUser(m) : this.renderBot(m, i === lastBot))
+        (m, i) =>
+          m.role === "user"
+            ? this.renderUser(m, this.msgs[i + 1])
+            : this.renderBot(m, i === lastBot)
       )}
     </div>`;
   }
 
-  private renderUser(m: ChatMessage) {
+  private renderUser(m: ChatMessage, next?: ChatMessage) {
     const msg = this.msg;
+    // Bookmark and delete act on the whole exchange, from under the answer.
+    // A question keeps its own delete only when it has no usable answer.
+    const answered = next?.role === "assistant" && next.phase !== "error";
     const time = m.at
       ? new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
       : "";
@@ -2866,7 +2935,6 @@ export class SinglebaseChat extends LitElement {
             </div>`
           : html`<div class="bubble-user">${m.content}</div>
               <div class="toolbar">
-                ${this.allowBookmark && m.bookmarked ? html`<span class="saved">${I.bookmark(true)}${msg.saved}</span>` : nothing}
                 ${this.showTime ? html`<span class="time">${time}</span>` : nothing}
                 ${
                   !this.busy
@@ -2899,20 +2967,7 @@ export class SinglebaseChat extends LitElement {
                     : nothing
                 }
                 ${
-                  this.allowBookmark && m.id
-                    ? html`<button
-                        type="button"
-                        class="icon ${m.bookmarked ? "on" : ""}"
-                        title=${m.bookmarked ? msg.unbookmarkMessage : msg.bookmarkMessage}
-                        aria-label=${m.bookmarked ? msg.unbookmarkMessage : msg.bookmarkMessage}
-                        @click=${() => this.toggleMessageBookmark(m)}
-                      >
-                        ${I.bookmark(m.bookmarked)}
-                      </button>`
-                    : nothing
-                }
-                ${
-                  this.allowDelete
+                  this.allowDelete && !answered && !this.busy
                     ? html`<button
                         type="button"
                         class="icon danger"
@@ -2938,6 +2993,7 @@ export class SinglebaseChat extends LitElement {
     const msg = this.msg;
     const pending = m.phase === "pending";
     const done = m.phase === "done";
+    const paired = this.exchangeOf(m).length > 1;
     const count = m.sources.length;
     const cited = citedNumbers(m.content);
     const numbered = m.sources.map((s, i) => describeSource(s, i + 1));
@@ -2957,7 +3013,7 @@ export class SinglebaseChat extends LitElement {
         : "");
     const retrievalOpen = this.retrievalOpen.has(m.key);
 
-    return html`<div class="msg bot" part="message assistant">
+    return html`<div class="msg bot" part="message assistant" data-key=${m.key}>
       ${pending ? html`<div class="halo"></div>` : nothing}
       ${
         this.arrivedKey === m.key
@@ -3141,8 +3197,8 @@ export class SinglebaseChat extends LitElement {
                     ? html`<button
                         type="button"
                         class="icon danger"
-                        title=${msg.deleteMessage}
-                        aria-label=${msg.deleteMessage}
+                        title=${paired ? msg.deleteExchange : msg.deleteMessage}
+                        aria-label=${paired ? msg.deleteExchange : msg.deleteMessage}
                         @click=${() => this.deleteMessage(m)}
                       >
                         ${I.trash()}

@@ -1,11 +1,13 @@
 # Chat specs: operations, payloads and flow
 
-The contract between `<singlebase-chat>`, the SDK, the gateway for every `chat` operation (plus `llm.generate` for titles) the chat uses. It
+The contract between `<singlebase-chat>`, the SDK and the gateway for every
+`chat.*` operation the chat uses, plus `llm.generate` for titles. It
 describes what each layer must accept and return, so the layers can be checked
 against one another.
 
 - **Source of truth for the element:** `packages/singlebase-elements/src/elements/chat.ts`
-- **Gateway models:** `singlebase:chat`
+- **Gateway:** chat:sbc 
+
 
 Conventions used throughout:
 
@@ -22,8 +24,19 @@ Conventions used throughout:
 
 ---
 
-The old `llm.*` chat operations remain deprecated aliases with identical
-payloads and responses; see the [migration table](./sdk.md#sbcchat--chat).
+## 0. Naming
+
+- **Canonical names** are `chat.<name>`, with the short names in this document:
+  `send`, `ask`, `prepare`, `list`, `get`, `update`, `bookmark`, `delete`,
+  `bookmark_message`, `delete_message`, `remove_attachment`.
+- **Accepted aliases:** the gateway also accepts the long forms (`chat.chat`,
+  `chat.get_chat`, `chat.prepare_chat`, …) and the deprecated `llm.*` names
+  (`llm.chat`, `llm.get_chat`, …). All of them share one handler, payload and
+  response. The [migration table](./sdk.md#sbcchat--chat) lists them.
+- **`llm.generate` is not renamed.** Titles still use `llm.generate`.
+- **Element fallback:** the element uses `client.chat` when the client has it.
+  Otherwise it calls `client.llm` with the matching `llm.*` names, so older
+  clients keep working.
 
 ## 1. Operations
 
@@ -232,7 +245,7 @@ passages are removed too.
 Generation requires a signed-in user or an admin caller; chat does not. The
 element skips title generation when `client.isAuthenticated?.()` returns false.
 A failed request keeps the provisional title. `llm.generate` remains in the
-`llm` service (`apis/llm.py` and `apps/llm.py`).
+`llm` service (`apis/llm.py`).
 
 **Response:** `{ "result": "…" }`, a string of text.
 
@@ -270,24 +283,18 @@ it doesn't call `files.*`.
 
 ```
 <singlebase-chat>.send(text)
-  └─ payloadFor(message)              builds the chat.send payload
-       ├─ beforeSend(payload)         optional hook, may change or cancel
-       └─ client.chat.call("send", p)  SDK
-            └─ dispatcher (core)      POST {baseUrl}/api/{urlAccessKey}
-                                      { operation: "chat.send", payload, options? }
+  └─ payloadFor(message)                 builds the chat.send payload
+       ├─ beforeSend(payload)            optional hook, may change or cancel
+       └─ client.chat.call("send", p)    SDK
+            └─ dispatcher (core)         POST {baseUrl}/api/{urlAccessKey}
+                                         { operation: "chat.send", payload, options? }
                  └─ gateway: apis/chat.py send()
                       ├─ _require_retrieval_access   web key checks
                       ├─ _resolve_docsets            docset slug/id → definitions
                       ├─ _resolve_attachments        file_id → storage locations
                       ├─ _scope(...)                 trusted tenant/user/db
-                      └─ appengine.chat_send(...)     base/appengine.py → POST
-                           └─ AppEngine: apps/chat.py send()
-                                ├─ load chat (by _id or key), create if new
-                                ├─ retrieval: search / cached content
-                                ├─ build prompt (system, mode, format, sources)
-                                ├─ model call (LLM provider)
-                                ├─ save user + assistant messages, update chat
-                                └─ return { _id, message, … }
+                      └─ chat engine (deprecated, out of scope)
+                           returns { _id, message, … }
   ← element: stores _id, shows sources, follow-ups, emits singlebase-chat-response
   ← first turn only: retitle() → llm.generate → chat.update(title)
 ```
@@ -311,7 +318,8 @@ row click     → openChat(id) → chat.get({ _id })
 bookmark      → chat.bookmark({ _id, bookmarked })
 rename        → chat.update({ _id, title })
 delete        → (Undo window, 5 s) → chat.delete({ _id })
-message delete/bookmark → chat.delete_message / chat.bookmark_message
+exchange delete   → (Undo window, 5 s) → chat.delete_message for the question, then the answer
+exchange bookmark → chat.bookmark_message({ _id, message_id: <answer id>, bookmarked })
 ```
 
 ### 4.4 Attachments
@@ -328,7 +336,7 @@ paperclip (text files, ≤5, ≤512 KB each)
 ### 4.5 Starter questions
 
 ```
-prompts="auto" → prepare_chat (once per context)
+prompts="auto" → chat.prepare (once per context)
   ├─ context unchanged and starters stored → returned, no model call
   └─ otherwise → model call → starters stored with starters_context fingerprint
 ```
@@ -341,18 +349,20 @@ prompts="auto" → prepare_chat (once per context)
    images need the `files.*` flow and a `file_id` attachment, plus an
    extraction-ready wait state in the element.
 2. **Draft cleanup.** Prepared chats with no first message stay in storage. The
-   list hides them, but nothing removes them yet (a TODO in AppEngine).
+   list hides them, but nothing removes them yet.
 3. **Starters from search-only sources.** A docset chat gets none. Admin-written
    starters on the docset would fill that gap.
 4. **Shared keys.** A key is per user. Sharing one conversation between users
    needs its own access rules.
-5. **Gateway pass-through.** Gateway responses pass AppEngine's data through; the
+5. **Gateway pass-through.** Gateway responses pass the engine's data through; the
    gateway's `_OMITTED_RESULT_FIELDS` decides which fields it removes. Confirm it
    doesn't drop `starters`, `draft`, `key` or `sources` before relying on them in
    the element.
 6. **Follow-ups.** The element asks for them in its instructions. The gateway's
    `followups` field is accepted, but the element doesn't use it, so the
    `message.followups` shape is only exercised by clients that send it.
-7. **Versions.** A service without `prepare_chat` or `key` still works: the
-   element falls back to the default prompts and to `get_chat` by key only when
-   the operation exists.
+7. **Versions.** A service without `prepare` or `key` still works: the element
+   falls back to the default prompts, and opens a keyed chat with `get` alone.
+8. **Chat engine.** The AppEngine chat engine is deprecated and out of scope. Its
+   behaviour (draft cleanup, retrieval, starters) is described here only as the
+   gateway's responses show it.

@@ -86,6 +86,7 @@ export interface SinglebaseChatMessages {
   bookmarkMessage: string;
   unbookmarkMessage: string;
   deleteMessage: string;
+  deleteExchange: string;
   saved: string;
   stopped: string;
   emptyReply: string;
@@ -121,6 +122,7 @@ export interface SinglebaseChatMessages {
   undo: string;
   chatDeleted: string;
   messageDeleted: string;
+  exchangeDeleted: string;
   messageBookmarked: string;
   bookmarkRemoved: string;
   chatBookmarked: string;
@@ -220,9 +222,10 @@ export const defaultChatMessages: SinglebaseChatMessages = {
   notHelpful: "Not helpful",
   markedHelpful: "Marked helpful",
   thanksFeedback: "Thanks for the feedback",
-  bookmarkMessage: "Bookmark message",
+  bookmarkMessage: "Bookmark",
   unbookmarkMessage: "Remove bookmark",
   deleteMessage: "Delete message",
+  deleteExchange: "Delete question and answer",
   saved: "Saved",
   stopped: "Stopped",
   emptyReply: "(empty response)",
@@ -255,6 +258,7 @@ export const defaultChatMessages: SinglebaseChatMessages = {
   undo: "Undo",
   chatDeleted: "Chat deleted",
   messageDeleted: "Message deleted",
+  exchangeDeleted: "Question and answer deleted",
   messageBookmarked: "Message bookmarked",
   bookmarkRemoved: "Bookmark removed",
   chatBookmarked: "Chat bookmarked",

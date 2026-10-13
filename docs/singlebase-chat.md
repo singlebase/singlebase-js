@@ -168,8 +168,9 @@ conversation:
 | Title | The first message until the reply lands, then 3–6 words from `llm.generate`, saved with `chat.update`. Anonymous visitors keep the first message; title generation needs a signed-in user or an admin caller. `auto-title="false"` keeps the first message |
 | Rename | Click the title, or the pencil on a list row. A renamed chat is never retitled |
 | Follow-ups | The model ends each reply with `FOLLOWUPS:`; the chat strips it and shows up to three under the latest reply. `followups="false"` stops asking for them; `show-followups="false"` hides the section |
-| Bookmarks | Chats (`chat.bookmark`, pinned in the list) and messages (`chat.bookmark_message`) |
-| Delete | Chats (`chat.delete`) and messages (`chat.delete_message`), each with a 5-second **Undo**. The server call waits until the undo window closes |
+| Question and answer | A question and its answer are one exchange. The question's toolbar has **Edit** and **Copy**; the answer's has **Copy**, **Regenerate**, one **Bookmark** and one **Delete** for the pair |
+| Bookmarks | Chats (`chat.bookmark`, pinned in the list) and exchanges: one bookmark, on the answer (`chat.bookmark_message` with the answer's id) |
+| Delete | Chats (`chat.delete`) and exchanges: deleting removes the question and its answer together (`chat.delete_message` for each), with one 5-second **Undo** that restores both. The server calls wait until the undo window closes. A question with no answer, or whose answer failed, has its own delete |
 | Regenerate | Deletes the last question and reply, then asks again |
 | Edit and resend | Deletes that message and everything after it, then sends the new text |
 | Stop | Cancels the request, or stops revealing the reply |
@@ -178,6 +179,11 @@ conversation:
 The service answers in one piece; the chat reveals it progressively (about a
 second and a half) so it reads like a stream. With reduced motion it appears at
 once.
+
+While it arrives, the answer stays pinned at its first line, so a long reply
+reads from the top instead of leaving the reader at its end. A short reply
+shows whole, with its follow-ups. If the reader scrolls, the chat stops moving
+the view.
 
 **A cleaner view.** `allow-view-options` adds a header menu where the reader
 can hide the suggested questions and the sources under answers. Their choice
@@ -508,7 +514,7 @@ el.addEventListener("singlebase-chat-response", (e) => console.log(e.detail.mess
 | `singlebase-chat-title` | `{ chatId, title, auto }` | A chat was titled or renamed |
 | `singlebase-chat-bookmark` | `{ chatId, messageId?, bookmarked }` | A chat or message was bookmarked |
 | `singlebase-chat-delete` | `{ chatId }` | A chat was deleted (after Undo expired) |
-| `singlebase-chat-message-delete` | `{ chatId, messageId }` | A message was deleted (after Undo expired) |
+| `singlebase-chat-message-delete` | `{ chatId, messageId, messageIds }` | An exchange was deleted (after Undo expired). `messageIds` lists the question and the answer |
 | `singlebase-chat-feedback` | `{ chatId, messageId, value, text }` | 👍 (`up`) or 👎 (`down`) |
 | `singlebase-chat-export` | `{ chatId, format }` | A chat was exported |
 | `singlebase-chat-files` | `{ files }` | Files were attached |
@@ -561,8 +567,8 @@ Events bubble out of the shadow DOM.
 | `allow-upload` / `allow-export` | on | The paperclip / the export menu |
 | `allow-copy` | on | Copy buttons on messages |
 | `allow-regenerate` | on | Regenerate on the latest reply |
-| `allow-bookmark` | on | Bookmark buttons on chats and messages |
-| `allow-delete` | on | Delete buttons on chats and messages |
+| `allow-bookmark` | on | Bookmark buttons on chats and answers |
+| `allow-delete` | on | Delete buttons on chats and exchanges |
 | `allow-rename` | on | Renaming from the title and the chat list |
 | `allow-feedback` | on | The helpful / not helpful buttons |
 | `show-time` | on | Message times |
