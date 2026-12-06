@@ -21,6 +21,12 @@ export function describeAuthError(error: unknown, msg: SinglebaseAuthMessages): 
     case "restart_oauth":
     case "restart_oauth_new_nonce":
       return msg.oauthRetryMessage;
+    case "email_not_allowed":
+      return msg.emailNotAllowedMessage;
+    case "email_in_use":
+      return msg.emailInUseMessage;
+    case "signup_link_invalid":
+      return msg.signupLinkInvalidMessage;
     case "ask_signin_then_link":
       return msg.signInToLinkMessage;
     case "provider_already_linked":

@@ -24,6 +24,7 @@ import type {
   ChangePasswordInput,
   ChangeUsernameInput,
   CompleteOAuthInput,
+  ConfirmSignUpInput,
   OAuthConnectResult,
   StartOAuthResult,
   RequestCodeInput,
@@ -43,6 +44,7 @@ export type { AuthOptions, AuthClientOptions } from "./types.js";
 const OP = {
   settings: "auth.settings",
   signup: "auth.signup",
+  confirmSignup: "auth.confirm_signup",
   signin: "auth.signin",
   refresh: "auth.refresh",
   signout: "auth.signout",
@@ -60,6 +62,8 @@ export interface AuthClient {
   // ── operations ───────────────────────────────────────────
   getSettings(signal?: AbortSignal): Promise<AuthSettings>;
   signUp(input: SignUpInput, signal?: AbortSignal): Promise<SignUpResult>;
+  /** Completes a sign-up by link (`next_action: "CONFIRM_EMAIL"`) and signs in. */
+  confirmSignUp(input: ConfirmSignUpInput, signal?: AbortSignal): Promise<AuthSession>;
   signIn(input: SignInInput, signal?: AbortSignal): Promise<AuthSession>;
   requestCode(input: RequestCodeInput, signal?: AbortSignal): Promise<RequestCodeResult>;
   resetPassword(input: ResetPasswordInput, signal?: AbortSignal): Promise<AuthSession>;
@@ -263,6 +267,19 @@ export function createAuthClient(
           next_action: result.next_action,
           next_operation: result.next_operation
         });
+        return result;
+      }),
+
+    confirmSignUp: (input, signal) =>
+      track(OP.confirmSignup, async () => {
+        const result = await call<AuthSession, ConfirmSignUpInput>(
+          OP.confirmSignup,
+          { ...input, aud: input.aud ?? audience },
+          { bearer: null, signal }
+        );
+        await session.adopt(result);
+        events.emit("signin", result);
+        events.emit("session", result);
         return result;
       }),
 

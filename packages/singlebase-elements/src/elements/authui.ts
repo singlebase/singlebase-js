@@ -29,7 +29,16 @@ const OAUTH_ERROR = "oauth_error";
 const OAUTH_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 /** Screens a signed-out visitor may reach. */
-export type GuestScreen = "signin" | "signup" | "forgot" | "verify" | "otp" | "newpass" | "invite";
+export type GuestScreen =
+  | "signin"
+  | "signup"
+  | "forgot"
+  | "verify"
+  | "otp"
+  | "newpass"
+  | "invite"
+  | "check-email"
+  | "confirm-signup";
 
 /** Screens that require a live session. */
 export type ProtectedScreen = "account";
@@ -44,7 +53,9 @@ const GUEST_SCREENS: GuestScreen[] = [
   "verify",
   "otp",
   "newpass",
-  "invite"
+  "invite",
+  "check-email",
+  "confirm-signup"
 ];
 
 const PROTECTED_SCREENS: ProtectedScreen[] = ["account"];
@@ -266,6 +277,13 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
   @property({ attribute: "invite-org" }) accessor inviteOrg = "";
   /** Invite code carried by the invite link; when absent the widget asks for it. */
   @property({ attribute: "invite-code" }) accessor inviteCode = "";
+
+  /**
+   * The token from a sign-up confirmation link, for the "confirm-signup"
+   * screen. When unset, the page URL's `?token=` is used, so a confirm link
+   * like `https://app.example.com/confirm?token={token}` works as is.
+   */
+  @property({ attribute: "confirm-token" }) accessor confirmToken = "";
 
   // ── state (mirrors the mock's state bag) ───────────────────
   @state() private accessor step = 0;
@@ -694,6 +712,12 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
     return passwordError(password, settings?.auth_settings.password_policy, this.msg);
   }
 
+  /** The sign-up confirmation token: the attribute, else the page URL's `?token=`. */
+  private get signupToken(): string {
+    if (this.confirmToken) return this.confirmToken;
+    return new URLSearchParams(globalThis.location?.search ?? "").get("token") ?? "";
+  }
+
   private get codeValue() {
     return this.code.join("");
   }
@@ -807,6 +831,34 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
       return;
     }
 
+    if (screen === "check-email") return;
+
+    if (screen === "confirm-signup") {
+      const token = this.signupToken;
+      if (!token) {
+        this.banner = this.msg.signupLinkInvalidMessage;
+        return;
+      }
+      if (!this.password) {
+        this.passError = this.msg.requiredError;
+        return;
+      }
+      await this.withLoading(async () => {
+        try {
+          await client.confirmSignUp({ token, password: this.password }, this.signal());
+          this.password = "";
+        } catch (error) {
+          if (error instanceof SinglebaseAuthError && error.code === "INVALID_CREDENTIALS") {
+            // The link stays usable; only the password was wrong.
+            this.passError = this.msg.confirmSignUpPasswordError;
+            return;
+          }
+          throw error;
+        }
+      });
+      return;
+    }
+
     if (
       this.stepped &&
       ((screen === "signup" && this.step < 2) || (screen === "signin" && this.step < 1))
@@ -859,6 +911,11 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
           next_action: result.next_action,
           next_operation: result.next_operation
         });
+        if (next === "check_email") {
+          // Verify by link: no account yet, until the emailed link is confirmed.
+          this.setScreen("check-email", { notice: "", step: 0, password: "" });
+          return;
+        }
         this.setScreen("signin", {
           notice: this.msg.accountCreatedNotice,
           step: 0,
@@ -994,6 +1051,10 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
         return m.newPassTitle;
       case "invite":
         return m.inviteTitle;
+      case "check-email":
+        return m.checkEmailTitle;
+      case "confirm-signup":
+        return m.confirmSignUpTitle;
       default:
         return this.signInTitle || m.signInTitle;
     }
@@ -1015,6 +1076,10 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
         return `Your code is confirmed. Set a new password for ${this.email || "your account"}.`;
       case "invite":
         return `${this.inviteOrg || "Acme"} invited you to join. Set up your account to continue.`;
+      case "check-email":
+        return m.checkEmailSub.replace("{email}", this.email || "your address");
+      case "confirm-signup":
+        return m.confirmSignUpSub;
       default:
         if (!c.allowEmailSignin && !c.allowEmailOtp) return m.signInSubOauthOnly;
         return c.allowOauth ? m.signInSubEmailAndOauth : m.signInSubEmailOnly;
@@ -1042,6 +1107,8 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
         return m.newPassCta;
       case "invite":
         return m.inviteCta;
+      case "confirm-signup":
+        return m.confirmSignUpCta;
       default:
         return m.signInCta;
     }
@@ -1381,6 +1448,12 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
       `;
     }
 
+    if (screen === "confirm-signup") {
+      return html`<div class="fields">
+        ${this.renderPasswordField(this.uid("confirmsignup"), false)}
+      </div>`;
+    }
+
     if (screen === "invite") {
       return html`
         <div class="fields">
@@ -1461,10 +1534,11 @@ export class SinglebaseAuthScreen extends SinglebaseElementBase {
 
   private renderGuest(screen: GuestScreen) {
     const c = this.cfg;
-    const showPrimary = ["forgot", "verify", "newpass", "invite"].indexOf(screen) >= 0;
+    const showPrimary =
+      ["forgot", "verify", "newpass", "invite", "confirm-signup"].indexOf(screen) >= 0;
     const showBack =
       (this.stepped && this.step > 0) ||
-      ["forgot", "verify", "otp", "newpass"].indexOf(screen) >= 0;
+      ["forgot", "verify", "otp", "newpass", "check-email"].indexOf(screen) >= 0;
     const showFoot =
       (screen === "signin" && c.allowEmailSignup) || (screen === "signup" && c.allowEmailSignin);
     const showStepBar = this.stepped && (screen === "signin" || screen === "signup");

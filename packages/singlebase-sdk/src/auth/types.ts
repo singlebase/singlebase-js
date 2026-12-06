@@ -60,9 +60,10 @@ export type NextAction =
   | "RESET_PASSWORD_WITH_CODE"
   | "CHANGE_EMAIL_WITH_CODE"
   | "CHANGE_USERNAME_WITH_CODE"
+  | "CONFIRM_EMAIL"
   | null;
 
-export type NextOperation = "auth.signin" | "auth.confirm_code" | null;
+export type NextOperation = "auth.signin" | "auth.confirm_code" | "auth.confirm_signup" | null;
 
 export interface NavigationHint {
   next_action: NextAction;
@@ -102,6 +103,11 @@ export interface AuthSettings {
     signin_method: string;
     second_factor: string | null;
     signup_verify_email: boolean;
+    /**
+     * `"link"` when sign-up creates no account until the emailed link is
+     * confirmed with `confirmSignUp()`. Absent or `"none"` otherwise.
+     */
+    signup_verification?: "none" | "link";
     account_update_verification: string | null;
     /** `"email_otp"` when email password recovery is offered. */
     password_recovery_verification: string | null;
@@ -132,10 +138,25 @@ export interface SignUpInput {
   aud?: Audience;
 }
 
-export interface SignUpResult {
-  id: string;
-  next_action: "SIGNIN" | "SIGNIN_WITH_CODE";
-  next_operation: "auth.signin";
+/**
+ * What `signUp()` returns. With Verify by link on (`signup_verification:
+ * "link"`) no account exists yet: the server emails a link, and the page it
+ * opens calls `confirmSignUp()`. The response is the same whether or not the
+ * email was already taken.
+ */
+export type SignUpResult =
+  | { id: string; next_action: "SIGNIN" | "SIGNIN_WITH_CODE"; next_operation: "auth.signin" }
+  | { next_action: "CONFIRM_EMAIL"; next_operation: "auth.confirm_signup" };
+
+/**
+ * Completes a sign-up by link. `token` comes from the emailed link, and
+ * `password` must be the one chosen at sign-up, so a sign-up someone else
+ * filed for this address can't be confirmed by its owner.
+ */
+export interface ConfirmSignUpInput {
+  token: string;
+  password: string;
+  aud?: Audience;
 }
 
 // ---------------------------------------------------------------------------

@@ -88,6 +88,7 @@ export function createMockClient(
     "requestCode",
     "resetPassword",
     "acceptInvite",
+    "confirmSignUp",
     "refreshSession",
     "signOut",
     "getAccount",

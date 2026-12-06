@@ -157,6 +157,18 @@ export interface SinglebaseAuthMessages {
   digitLabel: string;
   accountCreatedNotice: string;
   inviteCodeLabel: string;
+
+  // sign-up by link (signup_verification "link")
+  checkEmailTitle: string;
+  /** `{email}` is the address the link was sent to. */
+  checkEmailSub: string;
+  confirmSignUpTitle: string;
+  confirmSignUpSub: string;
+  confirmSignUpCta: string;
+  confirmSignUpPasswordError: string;
+  signupLinkInvalidMessage: string;
+  emailNotAllowedMessage: string;
+  emailInUseMessage: string;
   submittingStatus: string;
   doneStatus: string;
   codeIncompleteError: string;
@@ -343,6 +355,16 @@ export const defaultMessages: SinglebaseAuthMessages = {
   digitLabel: "Digit {n}",
   accountCreatedNotice: "Account created. Sign in to continue.",
   inviteCodeLabel: "Invite code",
+  checkEmailTitle: "Check your email",
+  checkEmailSub:
+    "If {email} can be used, we sent it a link to finish creating your account. It expires in 24 hours.",
+  confirmSignUpTitle: "Confirm your account",
+  confirmSignUpSub: "Enter the password you chose when you signed up.",
+  confirmSignUpCta: "Confirm and sign in",
+  confirmSignUpPasswordError: "That isn't the password you chose when you signed up.",
+  signupLinkInvalidMessage: "This link has expired or was already used. Sign up again.",
+  emailNotAllowedMessage: "This email address can't be used. Try another one.",
+  emailInUseMessage: "That email address is already in use.",
   submittingStatus: "Submitting…",
   doneStatus: "Done.",
   codeIncompleteError: "Enter all six digits.",

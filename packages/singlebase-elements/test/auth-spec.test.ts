@@ -596,3 +596,84 @@ describe("sign-up asks for the name first", () => {
     });
   });
 });
+
+describe("sign-up by link", () => {
+  it("shows Check your email, not Account created, when the server sends a link", async () => {
+    const client = signedOutClient();
+    client.signUp = async () =>
+      ({ next_action: "CONFIRM_EMAIL", next_operation: "auth.confirm_signup" }) as never;
+    const { el } = await mountWidget({ screen: "signup" }, client);
+    await type(el, "name", "Ada");
+    await type(el, "email", "ada@example.com");
+    await type(el, "pass", "correct horse battery 9");
+    await submit(el);
+
+    expect(el.screen).to.equal("check-email");
+    expect(textOf(el)).to.include("Check your email");
+    expect(textOf(el)).to.include("ada@example.com");
+    expect(textOf(el)).to.not.include("Account created");
+  });
+
+  it("confirms with the token attribute and the sign-up password", async () => {
+    const client = signedOutClient();
+    let sent: Record<string, unknown> | undefined;
+    client.confirmSignUp = async (input: never) => {
+      sent = input;
+      return {} as never;
+    };
+    const { el } = await mountWidget({ screen: "confirm-signup", confirmToken: "tok-1" }, client);
+    expect(textOf(el)).to.include("Confirm your account");
+    await type(el, "confirmsignup", "correct horse battery 9");
+    await submit(el);
+
+    expect(sent).to.deep.equal({ token: "tok-1", password: "correct horse battery 9" });
+  });
+
+  it("says when the password isn't the sign-up one, and when the link is spent", async () => {
+    const client = signedOutClient();
+    let code = "INVALID_CREDENTIALS";
+    client.confirmSignUp = async () => {
+      throw new SinglebaseAuthError({ type: "AUTH_ERROR", status: 400, message: code });
+    };
+    const { el } = await mountWidget({ screen: "confirm-signup", confirmToken: "tok-1" }, client);
+    await type(el, "confirmsignup", "wrong password 1");
+    await submit(el);
+    expect(textOf(el)).to.include("That isn't the password you chose when you signed up.");
+
+    code = "SIGNUP_LINK_INVALID";
+    await type(el, "confirmsignup", "correct horse battery 9");
+    await submit(el);
+    expect(textOf(el)).to.include("This link has expired or was already used.");
+  });
+
+  it("refuses to confirm without a token", async () => {
+    const client = signedOutClient();
+    let called = false;
+    client.confirmSignUp = async () => {
+      called = true;
+      return {} as never;
+    };
+    const { el } = await mountWidget({ screen: "confirm-signup" }, client);
+    await type(el, "confirmsignup", "correct horse battery 9");
+    await submit(el);
+    expect(called).to.be.false;
+    expect(textOf(el)).to.include("This link has expired or was already used.");
+  });
+
+  it("names a blocked email without saying why", async () => {
+    const client = signedOutClient();
+    client.signUp = async () => {
+      throw new SinglebaseAuthError({
+        type: "AUTH_ERROR",
+        status: 403,
+        message: "EMAIL_DOMAIN_BLOCKED"
+      });
+    };
+    const { el } = await mountWidget({ screen: "signup" }, client);
+    await type(el, "name", "Ada");
+    await type(el, "email", "ada@spam.example");
+    await type(el, "pass", "correct horse battery 9");
+    await submit(el);
+    expect(textOf(el)).to.include("This email address can't be used.");
+  });
+});

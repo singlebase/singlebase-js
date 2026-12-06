@@ -78,6 +78,8 @@ JavaScript or JSON.
 | `newpass` | Choose a new password | no |
 | `otp` | Passwordless sign-in with a code | no |
 | `invite` | Accept an invite | no |
+| `check-email` | "Check your email" after a sign-up by link | no |
+| `confirm-signup` | Finish a sign-up by link: asks for the sign-up password | no |
 | `account` | Profile, photo, email, password, connected providers | **yes** |
 
 Change the screen with `el.goto("signup")`, `el.screen = "signup"`, or the
@@ -89,6 +91,12 @@ visitor gets `signin` instead.
 
 **Already signed in.** On a guest screen, a signed-in visitor sees
 *Continue* and *Sign out* rather than a form.
+
+**Sign-up by link.** With Verify by link on, the sign-up form leads to
+`check-email`. Put a widget with `screen="confirm-signup"` on the page set as the
+project's confirm link, e.g. `https://app.example.com/confirm?token={token}`. It
+reads the token from `?token=` (or the `confirm-token` attribute), asks for the
+password chosen at sign-up and signs the user in, following `redirect-url`.
 
 **OAuth return.** Put a widget on the page set as your project's OAuth
 redirect URL. It finishes the exchange and removes the one-time code from the
@@ -166,6 +174,7 @@ actual sign-in, not on a restored session.
 | `brand-line` / `brand-foot` | — | Copy for the split panel |
 | `sign-in-title` | — | Replace the sign-in heading |
 | `invite-email` / `invite-org` / `invite-code` | — | Prefill the invite screen |
+| `confirm-token` | `?token=` | The sign-up link's token, for `confirm-signup` |
 | `nonce-storage-key` | `singlebase-oauth-nonce` | Where the OAuth nonce is kept |
 | `theme` / `density` / `field-style` / `radius` | — | See [Theming](#theming) |
 
@@ -410,6 +419,7 @@ Every operation the widget uses, for building your own forms:
 ```js
 await auth.signIn({ email, password });
 await auth.signUp({ email, password, first_name, last_name });
+await auth.confirmSignUp({ token, password }); // sign-up by link
 await auth.requestCode({ email, purpose: "signin" });
 await auth.resetPassword({ email, code, new_password });
 await auth.acceptInvite({ email, code, password, grant_type: "code", purpose: "invite" });

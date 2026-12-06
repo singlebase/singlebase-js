@@ -50,6 +50,16 @@ describe("mapErrorToHint", () => {
     );
   });
 
+  it("maps the sign-up protection codes", () => {
+    expect(mapErrorToHint("SIGNUP_RATE_LIMITED")).toBe("disable_retry_show_rate_limited");
+    expect(mapErrorToHint("EMAIL_DOMAIN_BLOCKED")).toBe("email_not_allowed");
+    expect(mapErrorToHint("DISPOSABLE_EMAIL_NOT_ALLOWED")).toBe("email_not_allowed");
+    expect(mapErrorToHint("EMAIL_IN_USE")).toBe("email_in_use");
+    expect(mapErrorToHint("SIGNUP_LINK_INVALID")).toBe("signup_link_invalid");
+    expect(mapErrorToHint("SIGNUP_EMAIL_UNAVAILABLE")).toBe("show_integrator_config_error");
+    expect(mapErrorToHint("INVALID_SIGNUP_VERIFICATION")).toBe("show_integrator_config_error");
+  });
+
   it("falls back to 'unknown' for an unrecognized code", () => {
     expect(mapErrorToHint("SOMETHING_NEW")).toBe("unknown");
   });

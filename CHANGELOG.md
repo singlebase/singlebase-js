@@ -3,6 +3,34 @@
 All three packages (`@singlebase/core`, `@singlebase/singlebase-sdk`,
 `@singlebase/elements`) share one version.
 
+## 0.12.0
+
+### Added
+
+- **Sign-up by link.** `auth.confirmSignUp({ token, password })` calls
+  `auth.confirm_signup` and signs in. `signUp()` can now return
+  `{ next_action: "CONFIRM_EMAIL", next_operation: "auth.confirm_signup" }`
+  (no account yet), and `resolveScreen()` routes it to `check_email`.
+  `AuthSettings.auth_settings.signup_verification` says whether it's on.
+- `<singlebase-authui>`: a `check-email` screen after a sign-up by link (it used
+  to say "Account created"), and a `confirm-signup` screen for the confirm page,
+  which reads `?token=` or `confirm-token` and asks for the sign-up password.
+- Error hints and messages for sign-up protection: `SIGNUP_RATE_LIMITED`,
+  `EMAIL_DOMAIN_BLOCKED`, `DISPOSABLE_EMAIL_NOT_ALLOWED`, `EMAIL_IN_USE`,
+  `SIGNUP_LINK_INVALID`; configuration codes (`SIGNUP_EMAIL_UNAVAILABLE`,
+  `INVALID_SIGNUP_VERIFICATION`, `CLIENT_IP_NOT_ALLOWED`, `INVALID_CLIENT_IP`)
+  warn the developer in the console.
+
+### Changed
+
+- `SignUpResult` is now a union: `id` is only present when the account was
+  created (`next_action` `SIGNIN` or `SIGNIN_WITH_CODE`).
+
+### Fixed
+
+- A widget test read `align-self` as `flex-start` only; newer Chrome reports
+  it as `flow-start`.
+
 ## 0.10.0
 
 ### Added

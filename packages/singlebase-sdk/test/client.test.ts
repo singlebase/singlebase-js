@@ -271,3 +271,52 @@ describe("auth.startOAuth", () => {
     expect(seen.map((b) => b.operation)).toEqual(["auth.oauth_connect"]);
   });
 });
+
+describe("auth sign-up by link", () => {
+  it("signs in with confirmSignUp(), sending the token and the sign-up password", async () => {
+    const seen: any[] = [];
+    const now = Math.floor(Date.now() / 1000);
+    const sbc = SinglebaseClient(
+      OPTIONS(
+        makeFetch((body) => {
+          seen.push(body);
+          if (body.operation === "auth.signup") {
+            return { next_action: "CONFIRM_EMAIL", next_operation: "auth.confirm_signup" };
+          }
+          return {
+            id_token: "id-confirmed",
+            refresh_token: "refresh-1",
+            token_type: "bearer",
+            next_action: null,
+            next_operation: null,
+            token_info: { ttl: 900, exp: now + 900, iat: now, aud: "web", id: "t1" },
+            user_profile: { id: "u1", email: "ada@example.com", roles: [] }
+          };
+        })
+      )
+    );
+    const auth = sbc.auth;
+    await auth.ready;
+    const hints: unknown[] = [];
+    auth.on("navigate", (hint) => hints.push(hint));
+
+    const result = await auth.signUp({
+      email: "ada@example.com",
+      password: "correct horse 9",
+      first_name: "Ada"
+    });
+    expect(result.next_action).toBe("CONFIRM_EMAIL");
+    expect(hints).toEqual([
+      { next_action: "CONFIRM_EMAIL", next_operation: "auth.confirm_signup" }
+    ]);
+    expect(auth.isAuthenticated()).toBe(false);
+
+    await auth.confirmSignUp({ token: "tok-1", password: "correct horse 9" });
+    expect(seen.at(-1)).toMatchObject({
+      operation: "auth.confirm_signup",
+      payload: { token: "tok-1", password: "correct horse 9", aud: "web" }
+    });
+    expect(auth.isAuthenticated()).toBe(true);
+    expect((await auth.getSession())?.id_token).toBe("id-confirmed");
+  });
+});

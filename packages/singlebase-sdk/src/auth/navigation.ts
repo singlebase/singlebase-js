@@ -13,6 +13,7 @@ export type Screen =
   | "reset_password_confirm"
   | "change_email_confirm"
   | "change_username_confirm"
+  | "check_email"
   | "authenticated";
 
 const ROUTES: Record<Exclude<NextAction, null>, Screen> = {
@@ -21,7 +22,8 @@ const ROUTES: Record<Exclude<NextAction, null>, Screen> = {
   ACCEPT_INVITE_WITH_CODE: "accept_invite",
   RESET_PASSWORD_WITH_CODE: "reset_password_confirm",
   CHANGE_EMAIL_WITH_CODE: "change_email_confirm",
-  CHANGE_USERNAME_WITH_CODE: "change_username_confirm"
+  CHANGE_USERNAME_WITH_CODE: "change_username_confirm",
+  CONFIRM_EMAIL: "check_email"
 };
 
 /**

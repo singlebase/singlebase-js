@@ -229,7 +229,8 @@ describe("logo", () => {
   it("does not stretch inside the flex column that holds it", async () => {
     const { el } = await mountWidget({ logoUrl: LOGO });
     const img = el.shadowRoot!.querySelector("img[part='logo']")!;
-    expect(getComputedStyle(img).alignSelf).to.equal("flex-start");
+    // Newer Chrome reports `align-self: flex-start` back as "flow-start".
+    expect(["flex-start", "flow-start"]).to.include(getComputedStyle(img).alignSelf);
   });
 
   it("forwards the logo to the account view", async () => {

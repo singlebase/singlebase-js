@@ -88,6 +88,7 @@ the user is active, and kept in sync across tabs.
 | --- | --- |
 | `auth.settings` | `auth.getSettings()` |
 | `auth.signup` | `auth.signUp({ email, password, first_name, last_name?, phone? })` |
+| `auth.confirm_signup` | `auth.confirmSignUp({ token, password })` |
 | `auth.signin` | `auth.signIn({ email, password })`, or with a code; `auth.acceptInvite(…)` |
 | `auth.refresh` | `auth.refreshSession()` — automatic |
 | `auth.signout` | `auth.logout()` |
@@ -98,6 +99,19 @@ the user is active, and kept in sync across tabs.
 
 **Sign-up** needs `email`, `password` and `first_name`. `last_name` and `phone`
 are optional.
+
+**Sign-up by link.** When the project turns on Verify by link
+(`auth_settings.signup_verification === "link"`), `signUp()` creates no account.
+It returns `{ next_action: "CONFIRM_EMAIL", next_operation: "auth.confirm_signup" }`,
+the same whether or not the email is taken, and the server emails a link to the
+project's confirm URL. That page calls `auth.confirmSignUp({ token, password })`
+with the link's token and **the password chosen at sign-up**, which signs the
+user in. A wrong password is `INVALID_CREDENTIALS` and the link stays usable; an
+expired or used link is `SIGNUP_LINK_INVALID`.
+
+Sign-up protection errors: `SIGNUP_RATE_LIMITED` (429, `details.scope` is `ip`
+or `domain`), `EMAIL_DOMAIN_BLOCKED` and `DISPOSABLE_EMAIL_NOT_ALLOWED`. An email
+change to an address another user holds is `EMAIL_IN_USE` (409).
 
 **Read the settings at runtime** (`auth.getSettings()`) instead of assuming
 what a project allows:

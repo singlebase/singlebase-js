@@ -68,6 +68,9 @@ export type ErrorHint =
   | "provider_already_linked"
   | "route_to_signin"
   | "show_integrator_config_error"
+  | "email_not_allowed"
+  | "email_in_use"
+  | "signup_link_invalid"
   | "unknown";
 
 const ERROR_HINTS: Record<string, ErrorHint> = {
@@ -97,7 +100,17 @@ const ERROR_HINTS: Record<string, ErrorHint> = {
   SIGN_IN_TO_LINK_PROVIDER: "ask_signin_then_link",
   PROVIDER_ALREADY_LINKED: "provider_already_linked",
   AUTHENTICATION_REQUIRED: "route_to_signin",
-  UNAUTHORIZED_DOMAIN: "show_integrator_config_error"
+  UNAUTHORIZED_DOMAIN: "show_integrator_config_error",
+  // Sign-up protection
+  SIGNUP_RATE_LIMITED: "disable_retry_show_rate_limited",
+  EMAIL_DOMAIN_BLOCKED: "email_not_allowed",
+  DISPOSABLE_EMAIL_NOT_ALLOWED: "email_not_allowed",
+  EMAIL_IN_USE: "email_in_use",
+  SIGNUP_LINK_INVALID: "signup_link_invalid",
+  SIGNUP_EMAIL_UNAVAILABLE: "show_integrator_config_error",
+  INVALID_SIGNUP_VERIFICATION: "show_integrator_config_error",
+  CLIENT_IP_NOT_ALLOWED: "show_integrator_config_error",
+  INVALID_CLIENT_IP: "show_integrator_config_error"
 };
 
 export function mapErrorToHint(code: string): ErrorHint {

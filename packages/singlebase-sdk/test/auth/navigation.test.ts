@@ -28,5 +28,8 @@ describe("resolveScreen", () => {
         next_operation: "auth.confirm_code"
       })
     ).toBe("change_username_confirm");
+    expect(
+      resolveScreen({ next_action: "CONFIRM_EMAIL", next_operation: "auth.confirm_signup" })
+    ).toBe("check_email");
   });
 });
