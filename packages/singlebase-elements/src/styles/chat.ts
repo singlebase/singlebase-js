@@ -684,6 +684,7 @@ export const chatStyles = css`
   }
 
   .welcome {
+    width: 100%;
     max-width: 640px;
     min-height: 100%;
     margin: 0 auto;
@@ -692,6 +693,11 @@ export const chatStyles = css`
     justify-content: center;
     gap: 20px;
     padding: 28px 18px;
+  }
+
+  /* The composer in the middle of the welcome screen has no page padding of its own. */
+  .welcome .composer-wrap {
+    padding: 0;
   }
 
   .welcome-head {
@@ -755,6 +761,12 @@ export const chatStyles = css`
     background: var(--c-soft, rgba(22, 24, 26, 0.04));
     border-style: dashed;
     animation: aiBreathe 1.6s ease-in-out infinite;
+  }
+
+  /* With the suggestions off, their space is kept so the welcome screen keeps its size. */
+  .prompts.reserve {
+    visibility: hidden;
+    pointer-events: none;
   }
 
   .prompt.skeleton:hover {
@@ -1950,9 +1962,12 @@ export const chatStyles = css`
   .composer {
     position: relative;
     z-index: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    /* One line: attach, text and send share a row. Multi-line: the text takes the full
+       width and the buttons drop to the row below. Files sit above, in the free rows. */
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 4px;
     padding: 8px;
     border-radius: calc(var(--c-r) * 2.25);
     background: var(--c-bg);
@@ -1985,19 +2000,42 @@ export const chatStyles = css`
     background: transparent;
     border: none;
     outline: none;
-    padding: 6px 6px 2px;
+    padding: 6px;
     max-height: 176px;
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  .composer.multi textarea {
+    grid-column: 1 / -1;
+    padding-bottom: 2px;
+  }
+
+  .composer > .pending-files {
+    grid-column: 1 / -1;
+  }
+
+  .composer-row {
+    display: contents;
+  }
+
+  .composer-row > :first-child {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .composer-row > .send {
+    grid-column: 3;
+    grid-row: 3;
+  }
+
+  .composer.multi .composer-row > :first-child,
+  .composer.multi .composer-row > .send {
+    grid-row: 4;
   }
 
   .composer textarea::placeholder {
     color: var(--c-faint);
-  }
-
-  .composer-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
   }
 
   .attach {

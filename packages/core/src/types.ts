@@ -7,6 +7,15 @@ import type { AuthUIConfig } from "./authui-config.js";
 
 export type Audience = string;
 
+/**
+ * Your own labels on a call, such as `{ feature: "refunds", order_id: "o_12" }`,
+ * for automations and reporting. Flat: at most 16 keys and 1 KB of JSON, text up
+ * to 256 characters. `null` removes an inherited label. Anything else is refused
+ * with the error type `INVALID_METADATA`. Never sent to a model, and never proof of anything:
+ * a browser can send whatever it likes.
+ */
+export type CallMetadata = Record<string, string | number | boolean | null>;
+
 export interface SinglebaseOptions {
   /**
    * The API root. Omit it to use `https://v1.api.singlebase.io`; it cannot be
@@ -22,6 +31,11 @@ export interface SinglebaseOptions {
   apiKey?: string;
   audience?: Audience;
   fetch?: typeof globalThis.fetch;
+  /**
+   * Labels sent with every call, e.g. `{ app_version: "2.4.1" }`. A label of the
+   * same name on a single call wins.
+   */
+  metadata?: CallMetadata;
   /**
    * Page-wide defaults for the singlebase-authui elements. Configuring them
    * here means one call styles every widget; an attribute on an individual

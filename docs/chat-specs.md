@@ -61,7 +61,7 @@ Conventions used throughout:
 | `attachments` | array | no | At most 5. `{ type: "content", content, name?, mime?, size?, save_attachment? }` or `{ type: "file_id", file_id, name?, save_attachment? }`. Kept on the chat when `save_attachment` is true |
 | `followups` | `true` \| 1–5 | no | The element does not send this; it asks for `FOLLOWUPS:` in its instructions |
 | `include_messages` | bool | no | |
-| `metadata` | object | no | Stored on the user message, never sent to the model |
+| `metadata` | object | no | Flat labels (up to 16 keys, 1 KB), merged into the chat's and stored on both messages; `null` removes one. Never sent to the model. `attachments` is reserved: a list of up to 20 file names, kept on the user message only |
 
 Web keys may only use the public retrieval sources; a `docset` entry is resolved
 by the gateway from the console-managed definitions, and clients can't send

@@ -1,4 +1,4 @@
-import type { DispatchOptions, RpcDispatcher } from "@singlebase/core";
+import type { CallMetadata, DispatchOptions, RpcDispatcher } from "@singlebase/core";
 
 /**
  * Typed helpers for the `llm.*` operations whose result is a checked verdict:
@@ -28,6 +28,8 @@ export interface DecisionInput {
   allow_unsure?: boolean;
   /** Model to use. Defaults to the project's default model. */
   model?: string;
+  /** Your own labels for this call, for automations. Never sent to the model. */
+  metadata?: CallMetadata;
 }
 
 export interface DecisionResult {
@@ -63,6 +65,8 @@ export interface ModerationInput {
   policy?: string;
   /** Model to use. Defaults to the project's default model. */
   model?: string;
+  /** Your own labels for this call, for automations. Never sent to the model. */
+  metadata?: CallMetadata;
 }
 
 export interface ModerationResult {

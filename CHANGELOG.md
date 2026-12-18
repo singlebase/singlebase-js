@@ -3,6 +3,31 @@
 All three packages (`@singlebase/core`, `@singlebase/singlebase-sdk`,
 `@singlebase/elements`) share one version.
 
+## 0.14.0
+
+### Added
+
+- **Call metadata**: your own labels on any call, for automations.
+  `SinglebaseClient({ metadata })` sends them with every call, the new `metadata`
+  call option with one, and `llm.decision` / `llm.moderation` accept `metadata` in
+  their input. A label on the call wins over the client's. Type: `CallMetadata`.
+- `<singlebase-chat>`: the automatic title request carries the chat's `metadata`,
+  so its AI credits are labelled too.
+
+### Changed
+
+- `<singlebase-chat>`: on the welcome screen the message box now sits in the middle, between
+  the heading and the suggestions, and moves to the bottom when the first question is sent. A page
+  with its own `welcome` slot, or `show-composer="false"`, keeps it at the bottom.
+- `<singlebase-chat>`: `show-prompts="false"` turns the suggested questions off (`showPrompts` in
+  `configure()`); with `prompts="auto"` it also stops asking the service for starters.
+- `<singlebase-chat>`: the attach button, the text and the send button share one line, like Claude
+  and Gemini. When the text needs a second line (or has a line break), the buttons drop below it,
+  until the box is emptied.
+- The service now keeps a chat's `metadata` for later turns and requires a flat
+  object (up to 16 keys and 1 KB, no nested values). A nested `metadata` on
+  `<singlebase-chat>` or `chat.send` fails with the error type `INVALID_METADATA`.
+
 ## 0.13.0
 
 ### Added

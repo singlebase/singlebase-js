@@ -1,6 +1,6 @@
 import { SinglebaseError } from "./errors.js";
 import { request } from "./transport.js";
-import type { SinglebaseOptions } from "./types.js";
+import type { CallMetadata, SinglebaseOptions } from "./types.js";
 
 /** Server error codes that mean "your bearer token is stale, try refreshing". */
 const RETRYABLE_AUTH_CODES = new Set(["INVALID_ID_TOKEN", "INVALID_BEARER_TOKEN"]);
@@ -18,6 +18,11 @@ export interface DispatchOptions {
    */
   bearer?: string | null;
   signal?: AbortSignal;
+  /**
+   * Labels for this call only, added to the client's `metadata`. To keep labels
+   * on a conversation, send them in the chat payload's `metadata` instead.
+   */
+  metadata?: CallMetadata;
 }
 
 export interface DispatcherAuthBridge {
@@ -35,6 +40,28 @@ export interface DispatcherAuthBridge {
  * session restore and silently go out unauthenticated.
  */
 export type AuthBridgeProvider = () => Promise<DispatcherAuthBridge | null>;
+
+/**
+ * The envelope's `options` with the call's labels: the client's defaults, then
+ * the envelope's own, then the `metadata` option; the later one wins.
+ *
+ * `llm.*` and `chat.*` also take labels in the payload, where the service lets
+ * `options` win. A default must not beat a label set on the call itself, so
+ * defaults the payload already names are left out.
+ */
+function withMetadata(
+  { operation, payload, options }: DispatchEnvelope,
+  defaults: CallMetadata | undefined,
+  metadata: CallMetadata | undefined
+): Record<string, unknown> | undefined {
+  const labels: Record<string, unknown> = { ...defaults };
+  if (/^(llm|chat)\./.test(operation)) {
+    const named = (payload as { metadata?: object } | null | undefined)?.metadata;
+    for (const key of Object.keys(named ?? {})) delete labels[key];
+  }
+  Object.assign(labels, options?.metadata, metadata);
+  return Object.keys(labels).length ? { ...options, metadata: labels } : options;
+}
 
 /**
  * One RPC pipe shared by every Singlebase service.
@@ -73,13 +100,14 @@ export class RpcDispatcher {
    */
   async dispatch<TResult = unknown, TPayload = unknown>(
     envelope: DispatchEnvelope<TPayload>,
-    { bearer, signal }: DispatchOptions = {}
+    { bearer, signal, metadata }: DispatchOptions = {}
   ): Promise<TResult> {
     const explicit = bearer !== undefined;
     const bridge = explicit ? null : await this.resolveBridge();
     const token = explicit ? bearer : (bridge?.getToken() ?? null);
 
-    const extras = { token, signal, options: envelope.options };
+    const options = withMetadata(envelope, this.options.metadata, metadata);
+    const extras = { token, signal, options };
 
     try {
       return await request<TResult, TPayload>(

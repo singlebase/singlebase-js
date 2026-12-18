@@ -206,6 +206,7 @@ export interface ChatConfig {
   attachmentsMode: "retrieval" | "payload";
   saveAttachments: boolean;
   showFollowups: boolean;
+  showPrompts: boolean;
   showSources: boolean;
   allowViewOptions: boolean;
   showNewChat: boolean;
@@ -261,6 +262,7 @@ const CONFIG_KEYS: readonly (keyof ChatConfig)[] = [
   "attachmentsMode",
   "saveAttachments",
   "showFollowups",
+  "showPrompts",
   "showSources",
   "allowViewOptions",
   "showNewChat",
@@ -720,6 +722,12 @@ export class SinglebaseChat extends LitElement {
   @property({ converter: flagAttr, attribute: "show-followups" }) accessor showFollowups = true;
 
   /**
+   * Show the suggested questions on the welcome screen. `show-prompts="false"` hides them
+   * whatever `prompts` says, and `prompts="auto"` then doesn't ask the service for starters.
+   */
+  @property({ converter: flagAttr, attribute: "show-prompts" }) accessor showPrompts = true;
+
+  /**
    * Adds a header menu where the reader can hide suggested questions and
    * sources for a cleaner view. Their choice is remembered in this browser.
    */
@@ -742,7 +750,10 @@ export class SinglebaseChat extends LitElement {
   /** Retrieval sources sent with every turn: `[{"type":"kdb","namespace":"docs"}]`. */
   @property({ converter: jsonAttr }) accessor retrieval: Record<string, unknown>[] = [];
 
-  /** Stored on each user message. Never sent to the model. */
+  /**
+   * Your own labels, kept on the chat and its messages and given to automations.
+   * Flat text, numbers and true/false, up to 1 KB. Never sent to the model.
+   */
   @property({ converter: jsonAttr }) accessor metadata: Record<string, unknown> = {};
 
   // ── embed and layout ──────────────────────────────────────
@@ -898,6 +909,12 @@ export class SinglebaseChat extends LitElement {
   /** Starter questions the service generated for this chat's context. */
   @state() private accessor starterList: string[] = [];
   @state() private accessor startersLoading = false;
+  /**
+   * The message box has grown past one line (or holds a line break): the attach and send
+   * buttons drop below the text. It stays that way until the box is emptied, so the layout
+   * can't flip back and forth while typing.
+   */
+  @state() private accessor multiline = false;
 
   /** The key the open conversation is created under, until the user leaves it. */
   private boundKey = "";
@@ -1225,7 +1242,11 @@ export class SinglebaseChat extends LitElement {
 
   // ── chat key and starter questions ────────────────────────
   private get wantsStarters(): boolean {
-    return typeof this.prompts === "string" && this.prompts.trim().toLowerCase() === "auto";
+    return (
+      this.showPrompts &&
+      typeof this.prompts === "string" &&
+      this.prompts.trim().toLowerCase() === "auto"
+    );
   }
 
   /** The user moved to another conversation: stop tying messages to the key. */
@@ -1338,6 +1359,7 @@ export class SinglebaseChat extends LitElement {
     if (!content || this.busy) return;
     const attachments = this.files;
     this.draft = "";
+    this.multiline = false;
     this.files = [];
     const input = this.renderRoot.querySelector<HTMLTextAreaElement>("textarea.input");
     if (input) input.style.height = "auto";
@@ -1777,7 +1799,8 @@ export class SinglebaseChat extends LitElement {
         content: `user: ${question}\nassistant: ${answer.slice(0, 1500)}`,
         input:
           "Write a concise title (3–6 words, sentence case, no quotes, no trailing punctuation) for this conversation.",
-        output: "text"
+        output: "text",
+        ...(Object.keys(this.metadata ?? {}).length ? { metadata: this.metadata } : {})
       });
       const title = cleanTitle(data?.result);
       if (!title || this.renamed.has(chatId)) return;
@@ -2242,6 +2265,15 @@ export class SinglebaseChat extends LitElement {
     el.style.height = "auto";
     el.style.height = `${Math.min(176, el.scrollHeight)}px`;
     this.draft = el.value;
+    if (!el.value) this.multiline = false;
+    else if (!this.multiline && (el.scrollHeight > 38 || el.value.includes("\n"))) {
+      this.multiline = true;
+      // The text now has the full width: measure it again.
+      void this.updateComplete.then(() => {
+        el.style.height = "auto";
+        el.style.height = `${Math.min(176, el.scrollHeight)}px`;
+      });
+    }
   }
 
   // ── drag and drop ─────────────────────────────────────────
@@ -2361,7 +2393,8 @@ export class SinglebaseChat extends LitElement {
               </button>`
             : nothing
         }
-        ${this.renderComposer()} ${renderBranding(this.branding, "Chat")}
+        ${this.homeComposer ? nothing : this.renderComposer()}
+        ${renderBranding(this.branding, "Chat")}
         ${
           this.toast
             ? html`<div class="toast" role="status">
@@ -2787,7 +2820,9 @@ export class SinglebaseChat extends LitElement {
 
   /** The suggestion cards. `[]` or `"none"` shows none; unset uses the mode's. */
   private promptList(): ChatPrompt[] {
-    const custom = this.wantsStarters ? "" : this.prompts;
+    // `auto` asks the service; with the suggestions off it is only measured, as the default cards.
+    const auto = typeof this.prompts === "string" && this.prompts.trim().toLowerCase() === "auto";
+    const custom = this.wantsStarters || auto ? "" : this.prompts;
     if (this.wantsStarters && this.starterList.length) {
       return this.starterList.slice(0, 4).map((text) => ({ text }));
     }
@@ -2812,6 +2847,20 @@ export class SinglebaseChat extends LitElement {
     }));
   }
 
+  /**
+   * On the welcome screen the composer sits in the middle, between the heading and
+   * the suggestions, and moves to the bottom with the first question. A page that
+   * supplies its own `welcome` slot keeps the composer at the bottom, and so does
+   * a chat without a composer.
+   */
+  private get homeComposer(): boolean {
+    return (
+      this.showComposer &&
+      !(this.msgs.length || this.loadingThread || this.threadError) &&
+      !this.querySelector(':scope > [slot="welcome"]')
+    );
+  }
+
   private renderWelcome() {
     const msg = this.msg;
     const mode = this.mode === "rag" ? "Rag" : this.mode === "kb" ? "Kb" : "Chat";
@@ -2832,27 +2881,38 @@ export class SinglebaseChat extends LitElement {
             <h2>${this.heading || pick("heading")}</h2>
             <p>${this.description || pick("description")}</p>
           </div>
+          ${this.homeComposer ? this.renderComposer() : nothing}
           ${
-            this.startersLoading
-              ? html`<div class="prompts" aria-hidden="true">
-                  ${[0, 1, 2, 3].map(() => html`<div class="prompt skeleton"></div>`)}
+            !this.showPrompts
+              ? html`<div class="prompts reserve" aria-hidden="true" inert>
+                  ${prompts.map(
+                    (p) =>
+                      html`<div class="prompt">
+                        <span class="label">${p.label || "Suggested"}</span>
+                        <span class="prompt-text">${p.text}</span>
+                      </div>`
+                  )}
                 </div>`
-              : prompts.length
-                ? html`<div class="prompts">
-                    ${prompts.map(
-                      (p) =>
-                        html`<button
-                          type="button"
-                          class="prompt"
-                          part="prompt"
-                          @click=${() => this.send(p.text)}
-                        >
-                          <span class="label">${p.label || "Suggested"}</span>
-                          <span class="prompt-text">${p.text}</span>
-                        </button>`
-                    )}
+              : this.startersLoading
+                ? html`<div class="prompts" aria-hidden="true">
+                    ${[0, 1, 2, 3].map(() => html`<div class="prompt skeleton"></div>`)}
                   </div>`
-                : nothing
+                : prompts.length
+                  ? html`<div class="prompts">
+                      ${prompts.map(
+                        (p) =>
+                          html`<button
+                            type="button"
+                            class="prompt"
+                            part="prompt"
+                            @click=${() => this.send(p.text)}
+                          >
+                            <span class="label">${p.label || "Suggested"}</span>
+                            <span class="prompt-text">${p.text}</span>
+                          </button>`
+                      )}
+                    </div>`
+                  : nothing
           }
         </div></slot
       >
@@ -3799,7 +3859,10 @@ export class SinglebaseChat extends LitElement {
         />
         <div class="composer-box">
           ${this.busy ? html`<div class="composer-glow"></div>` : nothing}
-          <div class="composer ${this.busy ? "busy" : ""}" part="composer">
+          <div
+            class="composer ${this.busy ? "busy" : ""} ${this.multiline ? "multi" : ""}"
+            part="composer"
+          >
             ${
               this.savedFiles.length
                 ? html`<div class="pending-files" part="saved-files">

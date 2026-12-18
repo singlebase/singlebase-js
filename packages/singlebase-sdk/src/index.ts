@@ -50,6 +50,7 @@ export {
   indexedDbCryptoStorage
 } from "@singlebase/core";
 export type {
+  CallMetadata,
   ErrorHint,
   DispatchEnvelope,
   DispatchOptions,

@@ -36,6 +36,7 @@ const sbc = SinglebaseClient({
 | `urlAccessKey` | — | Optional project key, appended to `baseUrl` |
 | `audience` | `"web"` | Token audience |
 | `fetch` | global `fetch` | Your own transport, for tests or proxies |
+| `metadata` | — | Labels sent with every call ([details](#label-calls-with-metadata)) |
 | `auth` | — | Session behaviour: `storage`, `autoRefresh`, `crossTab`, `on` |
 | `authui` | — | Page-wide defaults for the auth elements ([details](./singlebase-authui.md#configure-every-widget-at-once)) |
 
@@ -67,7 +68,8 @@ to the response's `data`. The second argument carries the rest:
 await sbc.data.query(payload, {
   options: { … },      // → the envelope's `options`
   bearer: null,        // send without the user's token (default: injected)
-  signal: controller.signal
+  signal: controller.signal,
+  metadata: { source: "import" } // your own labels for this call
 });
 
 await sbc.dispatch({ operation: "data.query", payload, options }); // raw form
@@ -78,6 +80,37 @@ client refreshes it once and retries the call once.
 
 Failures throw a `SinglebaseError` with `code` (e.g. `INVALID_CREDENTIALS`),
 `status`, `type`, `details` and `traceId`.
+
+### Label calls with `metadata`
+
+Put your own labels on a call, then use them in automations: AI credits per
+feature, usage per customer, and so on.
+
+```js
+const sbc = SinglebaseClient({ apiKey, metadata: { app_version: "2.4.1" } }); // every call
+
+await sbc.data.insert(payload, { metadata: { source: "import" } });           // one call
+
+// llm.* and chat.* also take it in the payload.
+await sbc.llm.decision({ content, options: ["approve", "reject"], metadata: { feature: "refunds" } });
+```
+
+- **Shape**: a flat object of up to 16 keys and 1 KB. Names start with a letter,
+  then letters, numbers and `_` (up to 40). Values are text (up to 256
+  characters), numbers or true/false. Anything else fails with the error `type`
+  `INVALID_METADATA`, and its message says why.
+- **Which wins**: the call's own label over the client's. `null` removes one.
+- **Chats keep them**: labels in the payload of `chat.send` or `chat.prepare` stay
+  on the chat, and later turns inherit them. The `metadata` option and the client's
+  labels apply to the call only. They win over a label the chat already keeps, so
+  don't reuse the same name for both.
+- **Other payloads**: a file's or a user's `metadata` is that record's own data, not
+  a label.
+- **Only labels**: a browser can send anything, so don't base permissions or billing
+  on them, and a chat's user can read the chat's labels. They never reach the model.
+
+`SinglebaseClient()` returns the same instance for the same connection, so set the
+client's `metadata` the first time you call it.
 
 ### `sbc.auth` — authentication
 

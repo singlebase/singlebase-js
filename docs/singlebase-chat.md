@@ -410,7 +410,7 @@ option, event or method, so extensions are plain page code.
 | Translate or reword the interface | `messages` (every string; `defaultChatMessages` lists the keys) |
 | Shape the answers | `system-message`, `model`, `params` |
 | Ground answers in your data | `retrieval`, or attached files |
-| Tag conversations | `metadata`, stored on each user message and never sent to the model |
+| Tag conversations | `metadata`: flat labels kept on the chat and its messages, usable in automations, never sent to the model |
 | React to what happens | [Events](#events): analytics, saving feedback, opening your own UI |
 | Drive it from your page | `send()`, `openChat()`, `newChat()`, `configure()`, `exportChat()` |
 | Restyle it | `--sb-*` tokens, `radius`, `theme`, `::part(…)` |
@@ -541,11 +541,12 @@ Events bubble out of the shadow DOM.
 | `retrieval` | — | Sources sent with every turn (JSON array) |
 | `model` / `params` | — | Model and params for each turn (`params` is JSON) |
 | `system-message` | — | Extra instructions, sent when a chat is created |
-| `metadata` | — | Stored on each user message, never sent to the model (JSON) |
+| `metadata` | — | Labels kept on the chat and its messages, never sent to the model (JSON). A flat object of text, numbers and true/false, up to 16 keys and 1 KB ([rules](./sdk.md#label-calls-with-metadata)) |
 | `followups` | on | Ask the model for follow-up questions |
 | `attachments-mode` | `payload` | `payload` (the service keeps files on the chat) or `retrieval` (files go with one message) |
 | `save-attachments` | on | Keep attached files on the chat (`attachments-mode="payload"`) |
 | `show-followups` | on | Show them under the latest reply |
+| `show-prompts` | on | Show the suggested questions on the welcome screen. `false` hides them whatever `prompts` says, and `prompts="auto"` then asks the service for no starters |
 | `show-sources` | on | The "Cited sources" cards and "Searched n sources" row under answers (the `[n]` chips stay) |
 | `allow-view-options` | off | A header menu where the reader can hide suggested questions and sources |
 | `show-new-chat` | on | The New chat button |

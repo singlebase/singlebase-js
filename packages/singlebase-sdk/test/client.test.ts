@@ -320,3 +320,87 @@ describe("auth sign-up by link", () => {
     expect((await auth.getSession())?.id_token).toBe("id-confirmed");
   });
 });
+
+describe("call metadata", () => {
+  function labelled(metadata?: SinglebaseClientOptions["metadata"]) {
+    const seen: any[] = [];
+    const fetchMock = makeFetch((body) => {
+      seen.push(body);
+      return { result: {} };
+    });
+    return { seen, sbc: SinglebaseClient({ ...OPTIONS(fetchMock), metadata }) };
+  }
+
+  it("sends nothing extra when no labels are set", async () => {
+    const { seen, sbc } = labelled();
+    await sbc.data.query({ limit: 1 });
+    expect(seen[0]).toEqual({ operation: "data.query", payload: { limit: 1 } });
+  });
+
+  it("merges the client's labels, the envelope's and the call's, the later one winning", async () => {
+    const defaults = { app: "web", source: "default", plan: "pro" };
+    const { seen, sbc } = labelled(defaults);
+
+    await sbc.data.insert(
+      { data: {}, metadata: { source: "document" } },
+      {
+        options: { trace: 1, metadata: { source: "envelope", step: 2 } },
+        metadata: { step: 3, plan: null }
+      }
+    );
+    await sbc.dispatch({ operation: "user.get" }, { metadata: { source: "raw" } });
+
+    expect(seen[0].options).toEqual({
+      trace: 1,
+      metadata: { app: "web", source: "envelope", step: 3, plan: null }
+    });
+    // A payload's own metadata is that operation's data, so it is left alone.
+    expect(seen[0].payload.metadata).toEqual({ source: "document" });
+    expect(seen[1].options).toEqual({ metadata: { app: "web", source: "raw", plan: "pro" } });
+    expect(defaults).toEqual({ app: "web", source: "default", plan: "pro" });
+  });
+
+  it("never lets a default beat a label in an llm or chat payload", async () => {
+    const { seen, sbc } = labelled({ app: "web", feature: "default" });
+
+    await sbc.chat.send({ message: "Hi", metadata: { feature: "support" } });
+    await sbc.llm.decision({ input: "OK?", metadata: { feature: null } });
+    await sbc.llm.summarize({ content: "x", metadata: { app: "a", feature: "b" } });
+    await sbc.llm.summarize(
+      { content: "x", metadata: { feature: "b" } },
+      { metadata: { feature: "c" } }
+    );
+
+    expect(seen[0].options).toEqual({ metadata: { app: "web" } });
+    expect(seen[0].payload.metadata).toEqual({ feature: "support" });
+    expect(seen[1].options).toEqual({ metadata: { app: "web" } });
+    expect(seen[1].payload.metadata).toEqual({ feature: null });
+    expect("options" in seen[2]).toBe(false);
+    expect(seen[3].options).toEqual({ metadata: { app: "web", feature: "c" } });
+  });
+
+  it("keeps the labels when a stale token is refreshed and the call retried", async () => {
+    const seen: any[] = [];
+    const fetchMock = jest.fn(async (_url: unknown, init: any) => {
+      seen.push(JSON.parse(init.body));
+      return seen.length === 1
+        ? {
+            ok: false,
+            json: async () => ({
+              error: { type: "UNAUTHORIZED", status: 401, message: "INVALID_ID_TOKEN" },
+              meta: {},
+              exec_time: 0
+            })
+          }
+        : { ok: true, json: async () => ({ data: 1, meta: {}, exec_time: 0 }) };
+    }) as unknown as typeof fetch;
+    const sbc = SinglebaseClient({ ...OPTIONS(fetchMock), metadata: { app: "web" } });
+    sbc.dispatcher.setAuthBridge({ getToken: () => "old", refresh: async () => "new" });
+
+    await sbc.data.query({}, { metadata: { source: "list" } });
+
+    expect(seen).toHaveLength(2);
+    expect(seen[1].options).toEqual({ metadata: { app: "web", source: "list" } });
+    expect(seen[1]).toEqual(seen[0]);
+  });
+});

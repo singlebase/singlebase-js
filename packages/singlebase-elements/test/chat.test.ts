@@ -110,6 +110,21 @@ describe("<singlebase-chat> conversation", () => {
     expect(followups).to.deep.equal(["First?", "Second?", "Third?"]);
   });
 
+  it("sends the chat's metadata with the message and the title request", async () => {
+    const client = chatClient();
+    const el = await mount(
+      html`<singlebase-chat metadata='{"feature":"support"}'></singlebase-chat>`,
+      client
+    );
+    await el.send("Plan a budget");
+    await until(() => client.calls.some((c) => c.method === "generate"));
+
+    for (const method of ["send", "generate"]) {
+      const call = client.calls.find((c) => c.method === method)!;
+      expect(call.payload.metadata).to.deep.equal({ feature: "support" });
+    }
+  });
+
   it("retitles a new chat with llm.generate and saves it with chat.update", async () => {
     const client = chatClient();
     const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
@@ -1128,6 +1143,98 @@ describe("<singlebase-chat> embeds and config", () => {
     await el.updateComplete;
     expect($$(el, ".prompt")).to.have.length(4); // back to the mode's defaults
     expect($(el, ".welcome-head .label")!.textContent).to.equal("Chat");
+  });
+
+  it("show-prompts=false hides the suggestions, and a chat with auto prompts then asks for no starters", async () => {
+    const client = chatClient();
+    const el = await mount(html`<singlebase-chat show-prompts="false"></singlebase-chat>`, client);
+    expect($(el, "button.prompt")).to.equal(null);
+    expect($(el, ".welcome h2")).to.not.equal(null);
+    // Their space is kept: the block has the same size, and the message box the same place.
+    const measure = () => {
+      const block = $(el, ".welcome")!.getBoundingClientRect();
+      const box = $(el, ".composer")!.getBoundingClientRect();
+      return [block.width, block.height, box.width, box.top].map(Math.round);
+    };
+    const off = measure();
+    expect(getComputedStyle($(el, ".prompts")!).visibility).to.equal("hidden");
+
+    el.configure({ showPrompts: true });
+    await el.updateComplete;
+    expect($$(el, "button.prompt")).to.have.length(4);
+    expect(measure()).to.deep.equal(off);
+
+    const keyed = chatClient();
+    await mount(
+      html`<singlebase-chat chat-key="k1" prompts="auto" show-prompts="false"></singlebase-chat>`,
+      keyed
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    const prepare = keyed.calls.find((c) => c.method === "prepare");
+    expect(prepare?.payload?.starters).to.equal(undefined);
+  });
+
+  it("the composer sits in the middle of the welcome screen and moves to the bottom after a question", async () => {
+    const client = chatClient();
+    const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
+    const middle = $(el, ".welcome .composer-wrap")!;
+    expect(middle).to.not.equal(null);
+    expect(
+      $(el, ".scroller + .composer-wrap, .composer-wrap:not(.welcome .composer-wrap)")
+    ).to.equal(null);
+    // order: heading, composer, suggestions
+    const parts = Array.from($(el, ".welcome")!.children).map((c) => c.className);
+    expect(parts.slice(0, 3)).to.deep.equal(["welcome-head", "composer-wrap", "prompts"]);
+
+    await el.send("Plan a budget");
+    await el.updateComplete;
+    expect($(el, ".welcome")).to.equal(null);
+    expect($(el, ".composer-wrap")).to.not.equal(null);
+    expect($(el, ".scroller .composer-wrap")).to.equal(null);
+  });
+
+  it("attach, text and send share one line, and drop below once the text needs more", async () => {
+    const client = chatClient();
+    const el = await mount(html`<singlebase-chat></singlebase-chat>`, client);
+    const box = $(el, ".composer")!;
+    const input = $(el, "textarea.input") as HTMLTextAreaElement;
+    const type = async (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await el.updateComplete;
+    };
+    const row = (selector: string) => {
+      const r = $(el, selector)!.getBoundingClientRect();
+      return r.top + r.height / 2;
+    };
+
+    await type("Short");
+    expect(box.classList.contains("multi")).to.equal(false);
+    expect(Math.abs(row(".attach") - row("textarea.input"))).to.be.below(8);
+    expect(Math.abs(row(".send") - row("textarea.input"))).to.be.below(8);
+
+    await type("one\ntwo");
+    expect(box.classList.contains("multi")).to.equal(true);
+    expect(row(".attach")).to.be.above($(el, "textarea.input")!.getBoundingClientRect().bottom);
+    expect(row(".send")).to.be.above($(el, "textarea.input")!.getBoundingClientRect().bottom);
+
+    await type("");
+    expect(box.classList.contains("multi")).to.equal(false);
+  });
+
+  it("with a welcome slot or no composer, the composer stays at the bottom", async () => {
+    const client = chatClient();
+    const slotted = await mount(
+      html`<singlebase-chat><div slot="welcome">Hi</div></singlebase-chat>`,
+      client
+    );
+    expect($(slotted, ".scroller .composer-wrap")).to.equal(null);
+    expect($(slotted, ".composer-wrap")).to.not.equal(null);
+    const reader = await mount(
+      html`<singlebase-chat show-composer="false"></singlebase-chat>`,
+      client
+    );
+    expect($(reader, ".welcome .composer-wrap")).to.equal(null);
   });
 
   it("a welcome slot replaces the whole welcome screen", async () => {
