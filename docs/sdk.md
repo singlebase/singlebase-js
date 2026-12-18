@@ -242,6 +242,8 @@ project and user scope come from the API, not the payload.
 | `llm.categorize` | Classification | `content` or `input` |
 | `llm.extract` | Entity extraction | `content` or `input` |
 | `llm.analyze` | Sentiment analysis | `content` or `input` |
+| `llm.decision` | One answer from a set of options | `content` or `input` |
+| `llm.moderation` | Moderation verdict | `content` |
 | `llm.embed` | Embeddings | `documents` |
 
 Generation accepts these fields:
@@ -264,6 +266,33 @@ are ignored in generation payloads.
 await sbc.llm.summarize({ content: text });
 await sbc.llm.generate({ content: notes, input: "Write a title", output: "text" });
 ```
+
+`decision()` and `moderation()` are typed and return the verdict itself (the
+API's `data.result`), not `{ result }`, so code can branch on it directly. They
+don't take `output` or `json_schema`.
+
+```js
+const { decision, confidence, reason } = await sbc.llm.decision({
+  content: refundRequest,
+  input: "Approve under a 30-day policy with exceptions for unopened items?",
+  options: ["approve", "reject", "escalate"], // default ["yes", "no"]
+  allow_unsure: true                          // may also answer "unsure"
+});
+
+const { flagged, action, categories } = await sbc.llm.moderation({
+  content: comment,
+  input: "A comment on a blog post.",         // optional context
+  categories: ["spam", "harassment"],         // optional subset; default all
+  policy: "No links to other stores."         // reported as category "policy"
+});
+// action: "allow" | "review" | "block" — set by the gateway: any high or any
+// sexual_minors blocks, any medium reviews. categories: [{ name, severity }]
+```
+
+Moderation categories: `hate`, `harassment`, `sexual`, `sexual_minors`,
+`violence`, `self_harm`, `illegal`, `spam`, `pii`, plus `policy` when `policy`
+is sent. An invalid model answer is retried once by the gateway, then fails with
+`INVALID_LLM_DECISION` or `INVALID_LLM_MODERATION`.
 
 ### `sbc.chat` — Chat
 

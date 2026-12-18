@@ -66,7 +66,7 @@ fi
 
 git add "${PACKAGES[@]/%//package.json}"
 git commit -m "Release v$NEXT"
-git tag "v$NEXT"
+git tag -a "v$NEXT" -m "v$NEXT"
 
 echo "→ Publishing to npm"
 pnpm -r publish --access public

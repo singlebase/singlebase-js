@@ -4,8 +4,20 @@ export type {
   SinglebaseClientOptions,
   ServiceNamespace,
   ServiceCallOptions,
-  FilesNamespace
+  FilesNamespace,
+  LlmNamespace
 } from "./client.js";
+
+export { createLlmApi } from "./llm.js";
+export type {
+  LlmApi,
+  LlmContent,
+  DecisionInput,
+  DecisionResult,
+  ModerationCategory,
+  ModerationInput,
+  ModerationResult
+} from "./llm.js";
 
 export { FILES_BATCH_SIZE, normalizeUploadError, createFilesUploadApi } from "./files.js";
 export type {

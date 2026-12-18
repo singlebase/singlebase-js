@@ -14,6 +14,7 @@ import {
 } from "./auth/index.js";
 import type { UserProfile } from "./auth/index.js";
 import { createFilesUploadApi, type FilesUploadApi } from "./files.js";
+import { createLlmApi, type LlmApi } from "./llm.js";
 
 export interface ServiceCallOptions extends DispatchOptions {
   /** Envelope options, passed straight through as the envelope's `options`. */
@@ -54,6 +55,12 @@ type DispatchFn = <TResult>(
  * operation still resolves through the namespace proxy.
  */
 export type FilesNamespace = ServiceNamespace & FilesUploadApi;
+
+/**
+ * `llm` plus typed `decision` and `moderation`, which return the checked
+ * verdict itself. Every other `llm.*` operation still resolves through the proxy.
+ */
+export type LlmNamespace = ServiceNamespace & LlmApi;
 
 function createService(
   namespace: string,
@@ -119,7 +126,7 @@ export interface SinglebaseClientInstance {
   readonly user: ServiceNamespace;
   /** Administrative user management. */
   readonly users: ServiceNamespace;
-  readonly llm: ServiceNamespace;
+  readonly llm: LlmNamespace;
   /** Conversations and chat management. */
   readonly chat: ServiceNamespace;
 
@@ -202,11 +209,13 @@ function buildClient(options: SinglebaseClientOptions): SinglebaseClientInstance
       existing = createService(
         namespace,
         (envelope, opts) => dispatcher.dispatch(envelope, opts),
-        // `files` is the one namespace with a flow the proxy can't express:
-        // uploads go straight to storage, so they need real methods.
+        // `files` uploads go straight to storage, and `llm` verdicts are typed
+        // and unwrapped: both need real methods the proxy can't express.
         namespace === "files"
           ? (createFilesUploadApi(dispatcher) as unknown as Record<string, unknown>)
-          : undefined
+          : namespace === "llm"
+            ? (createLlmApi(dispatcher) as unknown as Record<string, unknown>)
+            : undefined
       );
       namespaces.set(namespace, existing);
     }
@@ -222,7 +231,7 @@ function buildClient(options: SinglebaseClientOptions): SinglebaseClientInstance
     files: service("files") as FilesNamespace,
     user: service("user"),
     users: service("users"),
-    llm: service("llm"),
+    llm: service("llm") as LlmNamespace,
     chat: service("chat"),
     service,
     dispatch: (envelope, opts) => dispatcher.dispatch(envelope, opts),

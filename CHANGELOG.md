@@ -3,6 +3,17 @@
 All three packages (`@singlebase/core`, `@singlebase/singlebase-sdk`,
 `@singlebase/elements`) share one version.
 
+## 0.13.0
+
+### Added
+
+- `sbc.llm.decision()` and `sbc.llm.moderation()`: typed helpers for
+  `llm.decision` (one answer from `options`, optional `allow_unsure`) and
+  `llm.moderation` (fixed categories, optional `policy`, gateway-set `action`).
+  Both return the verdict itself, not the `{ result }` wrapper. Types:
+  `DecisionInput`, `DecisionResult`, `ModerationInput`, `ModerationResult`,
+  `ModerationCategory`, `LlmNamespace`.
+
 ## 0.12.0
 
 ### Added
